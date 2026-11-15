@@ -254,7 +254,7 @@ async function streamGeminiChat({ messages, onToken, signal }) {
         if (error?.message?.includes("API_KEY") || error?.message?.includes("api key")) {
             throw new Error("invalid-api-key");
         }
-        if (error?.message?.includes("429") || error?.message?.includes("rate")) {
+        if (error?.status === 429 || error?.statusCode === 429 || error?.response?.status === 429 || /\b429\b|RESOURCE_EXHAUSTED|rate.?limit/i.test(String(error?.message || ""))) {
             throw new Error("rate-limited");
         }
         throw new Error("gemini-api-unavailable");
