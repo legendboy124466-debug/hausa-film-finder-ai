@@ -22,14 +22,14 @@ const originalLoadEnvFile = process.loadEnvFile;
 process.loadEnvFile = () => {};
 let createApp;
 try {
-    ({ createApp } = require("../backend/server"));
+    ({ createApp } = require("./backend/server"));
 } finally {
     process.loadEnvFile = originalLoadEnvFile;
 }
-const { database } = require("../backend/database");
+const { database } = require("./backend/database");
 const parseMerlinEpisodeNumber = require("../admin/merlin-episode");
 
-test("detects Merlin episode numbers 1–10 from common Hausa and English filenames", () => {
+test("detects Merlin episode numbers 1â€“10 from common Hausa and English filenames", () => {
     const examples = [
         ["Merlin Season 1 Episode 01.mp4", 1],
         ["Marlin Fita Ta 1 algaita dub studio.avi", 1],

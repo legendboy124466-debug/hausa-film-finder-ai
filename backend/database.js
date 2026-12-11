@@ -1,6 +1,23 @@
-const fs = require("node:fs");
+﻿const fs = require("node:fs");
 const path = require("node:path");
 const { DatabaseSync } = require("node:sqlite");
+const {
+    applyFilmIntelligenceMigration
+} = require("./migrations/002-film-intelligence");
+const { applyNexusAnalysisWorkerMigration } = require("./migrations/008-nexus-analysis-worker");
+const { applyNexusAnalysisLeaseMigration } = require("./migrations/009-nexus-analysis-leases");
+const { applyNexusSharedResourcesMigration } = require("./migrations/010-nexus-shared-resources");
+const {
+    applyAdminControlCenterMigration
+} = require("./migrations/003-admin-control-center");
+const {
+    applyAdminOperationsMigration
+} = require("./migrations/004-admin-operations");
+const { applyOneToOneCallsMigration } = require("./migrations/005-one-to-one-calls");
+const { applyCreatorGrowthMigration } = require("./migrations/006-creator-growth");
+const { applyUserSessionMigration } = require("./migrations/007-user-sessions");
+const { applyUserCreditsAndSearchLimitsMigration } = require("./migrations/011-user-credits-and-search-limits");
+const { applyLegacyUserCreditBackfill } = require("./migrations/012-legacy-user-credit-backfill");
 
 const root = path.resolve(__dirname, "..");
 const dataDirectory = path.join(__dirname, "data");
@@ -369,6 +386,18 @@ if (!movieColumns.has("language")) {
 if (!movieColumns.has("actors_json")) {
     database.exec("ALTER TABLE movies ADD COLUMN actors_json TEXT NOT NULL DEFAULT '[]'");
 }
+const reviewColumns = [
+    ["created_by", "TEXT"],
+    ["review_status", "TEXT NOT NULL DEFAULT 'approved'"],
+    ["reviewed_by", "TEXT"],
+    ["reviewed_at", "TEXT"],
+    ["review_notes", "TEXT NOT NULL DEFAULT ''"]
+];
+for (const [column, definition] of reviewColumns) {
+    if (!movieColumns.has(column)) {
+        database.exec(`ALTER TABLE movies ADD COLUMN ${column} ${definition}`);
+    }
+}
 const processingJobColumns = new Set(
     database.prepare("PRAGMA table_info(processing_jobs)").all().map((column) => column.name)
 );
@@ -388,6 +417,19 @@ if (!userColumns.has("phone_number")) {
     database.exec("ALTER TABLE users ADD COLUMN phone_number TEXT COLLATE NOCASE");
     database.exec("CREATE UNIQUE INDEX IF NOT EXISTS users_phone_number_unique ON users(phone_number) WHERE phone_number IS NOT NULL");
 }
+if (!userColumns.has("is_uploader")) {
+    database.exec("ALTER TABLE users ADD COLUMN is_uploader INTEGER NOT NULL DEFAULT 0");
+}
+database.exec(`
+    CREATE TABLE IF NOT EXISTS user_studio_upload_permissions (
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        studio_id TEXT NOT NULL REFERENCES studios(id) ON DELETE CASCADE,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (user_id, studio_id)
+    );
+    CREATE INDEX IF NOT EXISTS user_studio_upload_permissions_studio
+    ON user_studio_upload_permissions(studio_id);
+`);
 const duplicateMovieJobs = database.prepare(`
     SELECT 1 FROM processing_jobs GROUP BY movie_id HAVING COUNT(*) > 1 LIMIT 1
 `).get();
@@ -398,6 +440,47 @@ if (!duplicateMovieJobs) {
     `);
 }
 
+const filmIntelligenceMigrationResult =
+    applyFilmIntelligenceMigration(database);
+console.log(
+    "[Database] Film Intelligence migration:",
+    filmIntelligenceMigrationResult.applied ? "applied" : "already applied"
+);
+applyNexusAnalysisWorkerMigration(database);
+applyNexusAnalysisLeaseMigration(database);
+applyNexusSharedResourcesMigration(database);
+const adminControlCenterMigrationResult = applyAdminControlCenterMigration(database);
+console.log(
+    "[Database] Admin Control Center migration:",
+    adminControlCenterMigrationResult.applied ? "applied" : "already applied"
+);
+const adminOperationsMigrationResult = applyAdminOperationsMigration(database);
+console.log(
+    "[Database] Admin Operations migration:",
+    adminOperationsMigrationResult.applied ? "applied" : "already applied"
+);
+const oneToOneCallsMigrationResult = applyOneToOneCallsMigration(database);
+console.log(
+    "[Database] One-to-one calls migration:",
+    oneToOneCallsMigrationResult.applied ? "applied" : "already applied"
+);
+const creatorGrowthMigrationResult = applyCreatorGrowthMigration(database);
+console.log(
+    "[Database] Creator Growth migration:",
+    creatorGrowthMigrationResult.applied ? "applied" : "already applied"
+);
+const userSessionMigrationResult = applyUserSessionMigration(database);
+console.log(
+    "[Database] User Session migration:",
+    userSessionMigrationResult.applied ? "applied" : "already applied"
+);
+const userCreditsMigrationResult = applyUserCreditsAndSearchLimitsMigration(database);
+console.log(
+    "[Database] User Credits and Search Limits migration:",
+    userCreditsMigrationResult.applied ? "applied" : "already applied"
+);
+const legacyUserCreditBackfillResult = applyLegacyUserCreditBackfill(database);
+console.log("[Database] Legacy user credit backfill:", JSON.stringify(legacyUserCreditBackfillResult));
 function parseArray(value, key) {
     if (!Array.isArray(value)) return [];
     return value;

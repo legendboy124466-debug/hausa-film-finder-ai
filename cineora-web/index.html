@@ -1,0 +1,144 @@
+﻿<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <meta name="theme-color" content="#080b14">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="apple-mobile-web-app-title" content="CINEORA">
+    <meta name="description" content="Discover movies, connect with people and experience entertainment with CINEORA.">
+    <title>CINEORA — Your World of Cinema</title>
+    <link rel="stylesheet" href="styles.css">
+    <script src="app.js" defer></script>
+</head>
+<body>
+    <div class="ambient ambient-one"></div>
+    <div class="ambient ambient-two"></div>
+    <header class="topbar">
+        <a class="brand" href="#" aria-label="CINEORA Home">
+            <span class="brand-icon">C</span>
+            <span>CINE<span class="brand-light">ORA</span></span>
+        </a>
+        <div class="top-actions">
+            <select id="languageSelect" aria-label="Select language">
+                <option value="en">English</option>
+
+            </select>
+            <button class="text-button" id="headerLogin" type="button">Sign in</button>
+        </div>
+    </header>
+    <main>
+        <section class="hero">
+            <div class="hero-content">
+                <div class="eyebrow">
+                    <span class="live-dot"></span>
+                    <span id="eyebrowText">A NEW WAY TO EXPERIENCE CINEMA</span>
+                </div>
+                <h1 id="heroTitle">
+                    Your world.<br>
+                    Your stories.<br>
+                    <span>Your CINEORA.</span>
+                </h1>
+                <p class="hero-description" id="heroDescription">
+                    Discover incredible movies, meet people who share your passion
+                    and experience entertainment in a whole new way.
+                </p>
+                <div class="hero-buttons">
+                    <button class="primary-button" id="createAccountButton" type="button">
+                        Create your account <span>→</span>
+                    </button>
+                    <button class="secondary-button" id="exploreButton" type="button">
+                        Explore CINEORA
+                    </button>
+                </div>
+                <div class="hero-footnote">
+                    <span class="footnote-icon">✦</span>
+                    <span id="footnoteText">Movies · Community · AI Entertainment</span>
+                </div>
+            </div>
+            <div class="visual-area" aria-label="Cinema artwork">
+                <div class="orbit orbit-one"></div>
+                <div class="orbit orbit-two"></div>
+                <div class="poster-card poster-back">
+                    <div class="poster-art art-two"></div>
+                    <span>DISCOVER</span>
+                </div>
+                <div class="poster-card poster-front">
+                    <div class="poster-art art-one">
+                        <div class="poster-glow"></div>
+                        <span class="poster-label">THE NEXT<br>CHAPTER</span>
+                    </div>
+                    <div class="poster-caption">
+                        <span>YOUR NEXT FAVORITE STORY</span>
+                        <span class="poster-star">✦</span>
+                    </div>
+                </div>
+                <div class="floating-tag tag-top">✦ Discover</div>
+                <div class="floating-tag tag-bottom">◉ Connect · Create · Enjoy</div>
+            </div>
+        </section>
+        <section class="features" id="features">
+            <article class="feature-card">
+                <span class="feature-icon">▣</span>
+                <h2 id="featureOneTitle">Discover movies</h2>
+                <p id="featureOneText">Find stories and films worth watching.</p>
+            </article>
+            <article class="feature-card">
+                <span class="feature-icon">◎</span>
+                <h2 id="featureTwoTitle">Your community</h2>
+                <p id="featureTwoText">Connect with people who love cinema.</p>
+            </article>
+            <article class="feature-card">
+                <span class="feature-icon">✧</span>
+                <h2 id="featureThreeTitle">Meet your AI</h2>
+                <p id="featureThreeText">Get help discovering your next movie.</p>
+            </article>
+        </section>
+        <section class="auth-section" id="authSection" hidden>
+            <div class="auth-card">
+                <button class="close-auth" id="closeAuth" type="button" aria-label="Close">×</button>
+                <div class="auth-brand">CINEORA</div>
+                <p class="auth-kicker" id="authKicker">WELCOME TO YOUR WORLD</p>
+                <h2 id="authTitle">Create your account</h2>
+                <p class="auth-subtitle" id="authSubtitle">Join CINEORA and discover more.</p>
+                <div class="auth-tabs">
+                    <button class="auth-tab active" id="registerTab" type="button">Create account</button>
+                    <button class="auth-tab" id="loginTab" type="button">Sign in</button>
+                </div>
+                <form id="registerForm">
+                    <label for="registerName">Full name</label>
+                    <input id="registerName" name="fullName" type="text" autocomplete="name" maxlength="100" placeholder="Your full name" required>
+                    <label for="registerPhone">Phone number</label>
+                    <div class="phone-field">
+                        <span class="country-code">🇳🇬 +234</span>
+                        <input id="registerPhone" name="phoneNumber" type="tel" autocomplete="tel" placeholder="8012345678" required>
+                    </div>
+                    <label for="registerPassword">Password (12–256 characters)</label>
+                    <input id="registerPassword" name="password" type="password" autocomplete="new-password" minlength="12" maxlength="256" placeholder="Create a password" required>
+                    <label for="confirmPassword">Confirm password</label>
+                    <input id="confirmPassword" name="confirmPassword" type="password" autocomplete="new-password" minlength="12" maxlength="256" placeholder="Enter password again" required>
+                    <button class="primary-button auth-submit" type="submit">Create account <span>→</span></button>
+                </form>
+                <form id="loginForm" hidden>
+                    <label for="loginPhone">Phone number</label>
+                    <div class="phone-field">
+                        <span class="country-code">🇳🇬 +234</span>
+                        <input id="loginPhone" name="phoneNumber" type="tel" autocomplete="tel" placeholder="8012345678" required>
+                    </div>
+                    <label for="loginPassword">Password</label>
+                    <input id="loginPassword" name="password" type="password" autocomplete="current-password" placeholder="Your password" required>
+                    <button class="primary-button auth-submit" type="submit">Sign in <span>→</span></button>
+                </form>
+                <div class="auth-divider"><span>SECURE ACCOUNT ACCESS</span></div>
+                <p class="auth-message" id="authMessage" role="status" aria-live="polite"></p>
+                <p class="auth-legal" id="authLegal">By continuing, you agree to use CINEORA responsibly.</p>
+            </div>
+        </section>
+    </main>
+    <footer class="footer">
+        <span>© 2026 CINEORA</span>
+        <span id="footerText">A world of stories, all in one place.</span>
+    </footer>
+</body>
+</html>

@@ -18,7 +18,7 @@ function createAdminSessionStore({ ttlMs = DEFAULT_TTL_MS, now = Date.now, creat
     }
 
     return {
-        issue(username) {
+        issue(username, claims = {}) {
             if (typeof username !== "string" || !username ||
                 !Number.isSafeInteger(ttlMs) || ttlMs <= 0) {
                 throw new TypeError("Admin session parameters are invalid.");
@@ -29,7 +29,7 @@ function createAdminSessionStore({ ttlMs = DEFAULT_TTL_MS, now = Date.now, creat
                 throw new TypeError("Admin session token generation failed.");
             }
             const expiresAt = now() + ttlMs;
-            sessions.set(tokenDigest(token), { username, expiresAt });
+            sessions.set(tokenDigest(token), { username, expiresAt, ...claims });
             return { token, expiresAt };
         },
 

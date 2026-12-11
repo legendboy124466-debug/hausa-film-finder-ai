@@ -1,4 +1,6 @@
 const net = require("node:net");
+const { database } = require("./database");
+const { readAiAdminSettings } = require("./ai-admin");
 
 const defaultBaseUrl = "http://127.0.0.1:11434";
 const maximumModelNameLength = 120;
@@ -25,7 +27,7 @@ function isPrivateAddress(hostname) {
 }
 
 function getProviderConfiguration() {
-    const model = process.env.MOHAMMAD_AI_MODEL?.trim() || "";
+    const model = readAiAdminSettings(database).ollama_model || process.env.MOHAMMAD_AI_MODEL?.trim() || "";
     if (model.length > maximumModelNameLength || /[\r\n]/.test(model)) {
         return { configured: false, error: "model" };
     }
@@ -82,7 +84,7 @@ async function checkLocalModel() {
     }
 }
 
-async function streamLocalChat({ messages, onToken, signal }) {
+async function streamLocalChat({ messages, onToken, onUsage, signal }) {
     const configuration = getProviderConfiguration();
     if (!configuration.configured) {
         throw new Error(configuration.error === "url" ? "invalid-provider-url" : "model-not-configured");
@@ -105,6 +107,7 @@ async function streamLocalChat({ messages, onToken, signal }) {
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let pending = "";
+    let providerUsage = null;
     try {
         while (true) {
             const { done, value } = await reader.read();
@@ -123,6 +126,9 @@ async function streamLocalChat({ messages, onToken, signal }) {
                 if (chunk.error) throw new Error("local-model-stream-error");
                 const token = chunk.message?.content;
                 if (typeof token === "string" && token) onToken(token);
+                if (chunk.done === true && Number.isSafeInteger(chunk.prompt_eval_count) && Number.isSafeInteger(chunk.eval_count)) {
+                    providerUsage = { inputTokens: chunk.prompt_eval_count, outputTokens: chunk.eval_count };
+                }
             }
         }
         pending += decoder.decode();
@@ -136,10 +142,14 @@ async function streamLocalChat({ messages, onToken, signal }) {
             if (chunk.error) throw new Error("local-model-stream-error");
             const token = chunk.message?.content;
             if (typeof token === "string" && token) onToken(token);
+            if (chunk.done === true && Number.isSafeInteger(chunk.prompt_eval_count) && Number.isSafeInteger(chunk.eval_count)) {
+                providerUsage = { inputTokens: chunk.prompt_eval_count, outputTokens: chunk.eval_count };
+            }
         }
     } finally {
         reader.releaseLock();
     }
+    if (providerUsage && typeof onUsage === "function") onUsage(providerUsage);
 }
 
 module.exports = {

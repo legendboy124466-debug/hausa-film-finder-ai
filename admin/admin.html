@@ -1,13 +1,13 @@
 <!DOCTYPE html>
-<html lang="ha">
+<html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <meta name="theme-color" content="#11131a">
     <meta name="apple-mobile-web-app-capable" content="yes">
-    <meta name="apple-mobile-web-app-title" content="HAUSA FILM FINDER AI">
+    <meta name="apple-mobile-web-app-title" content="CINEORA">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-    <title>HAUSA FILM FINDER AI</title>
+    <title>CINEORA</title>
     <link rel="manifest" href="/manifest.webmanifest">
     <link rel="apple-touch-icon" href="/apple-touch-icon.png">
     <link rel="icon" type="image/png" sizes="192x192" href="/assets/app-icon-192.png">
@@ -19,7 +19,7 @@
     <!-- Language Selection Panel (shown on first launch) -->
     <section id="languagePanel" class="panel language-panel">
         <p class="eyebrow">SELECT YOUR LANGUAGE</p>
-        <h1>WELCOME TO HAUSA FILM FINDER</h1>
+        <h1>WELCOME TO CINEORA</h1>
         <p>Choose your preferred language.</p>
         <div class="lang-options">
             <button class="lang-btn english" data-lang="en" aria-label="English">English</button>
@@ -39,7 +39,7 @@
     </section>
 
     <header class="admin-header">
-        <a href="/" class="brand">HAUSA FILM FINDER AI</a>
+        <a href="/" class="brand">CINEORA</a>
         <div class="admin-header-actions">
             <details id="serverSettings" class="server-settings">
                 <summary>Haɗin server</summary>
@@ -49,25 +49,25 @@
                             autocomplete="url" placeholder="https://server.example.com" required>
                     </label>
                     <div class="server-settings-actions">
-                        <button type="submit">Ajiye URL</button>
+                        <button type="submit">Save URL</button>
                         <button id="testServerButton" type="button" class="secondary">Gwada haɗi</button>
                     </div>
                     <p id="serverSettingsStatus" class="message" role="status" aria-live="polite"></p>
                 </form>
             </details>
-            <a href="/">Komawa shafin farko</a>
+            <a href="/">Back to Home</a>
         </div>
     </header>
     <main class="admin-shell">
         <section id="loginPanel" class="panel">
-            <p class="eyebrow">YANKIN MASU GUDANARWA</p>
-            <h1>Shiga dashboard</h1>
+            <p class="eyebrow">ADMIN AREA</p>
+            <h1>Admin Dashboard</h1>
             <form id="loginForm">
-                <label for="username">Sunan mai amfani</label>
+                <label for="username">Username</label>
                 <input id="username" name="username" autocomplete="username" required>
-                <label for="password">Kalmar sirri</label>
+                <label for="password">Password</label>
                 <input id="password" name="password" type="password" autocomplete="current-password" required>
-                <button type="submit">Shiga</button>
+                <button type="submit">Sign In</button>
                 <p id="loginMessage" class="message" role="status"></p>
             </form>
         </section>
@@ -75,235 +75,676 @@
         <section id="dashboardPanel" hidden>
             <div class="dashboard-title">
                 <div>
-                    <p class="eyebrow">GUDANAR DA BAYANAN FINA-FINAI</p>
+                    <p class="eyebrow">MOVIE MANAGEMENT</p>
                     <h1>FULL MOVIE FINGERPRINT ENGINE</h1>
-                    <p>Ana sarrafa cikakken fim a backend, kashi-kashi. Ana buƙatar izinin amfani da fim ɗin.</p>
+                    <p>Full movies are processed on the backend in segments. Usage permission is required.</p>
                 </div>
-                <button id="logoutButton" class="secondary" type="button">Fita</button>
+                <button id="logoutButton" class="secondary" type="button">Log Out</button>
             </div>
-
-            <section id="ownerAgentPanel" class="panel" aria-labelledby="ownerAgentTitle">
+            <nav id="adminSidebar" class="admin-sidebar" aria-label="Admin Navigation">
+                <p class="eyebrow">CINEORA COMMAND CENTER</p>
+                <a href="#adminOverviewPanel" data-permission="overview.read">Overview</a>
+                <a href="#homepageDesigner" data-permission="settings.read">Homepage Designer</a>
+                <a href="#globalSearchPanel" data-owner-only="true">Global Search</a>
+                <a href="#ownerAgentPanel" data-owner-only="true">CINEORA Agent</a>
+                <a href="#mohammadVisualDesigner" data-permission="ai.read">Mohammad AI Studio</a>
+                <a href="#aiControlPanel" data-permission="ai.read">AI Controls and Usage</a>
+                <a href="#movieForm" data-permission="media.manage">Movie Upload</a>
+                <a href="#movieBulkForm" data-permission="media.manage">Bulk Movie Upload</a>
+                <a href="#merlinManagement" data-permission="media.read">Merlin Management</a>
+                <a href="#studioManagement" data-permission="media.read">Studio Management</a>
+                <a href="#movieRegistry" data-permission="media.read">Movie Registry</a>
+                <a href="#processingJobs" data-permission="media.read">Processing Jobs</a>
+                <a href="#nexusAnalysisPanel" data-permission="media.read">NEXUS Film Analysis</a>
+                <a href="#communityReports" data-permission="community.read">Community Reports</a>
+                <a href="#communityContentPanel" data-permission="community.read">Posts and Comments</a>
+                <a href="#communityAccounts" data-permission="users.read">Community Accounts</a>
+                <a href="#userCreditManagement" data-permission="credits.read">Credits and Search Usage</a>
+                <a href="#actorsPanel" data-permission="media.read">Actors and Cast</a>
+                <a href="#adminAccountsPanel" data-owner-only="true">Admin Accounts</a>
+                <a href="#auditLogPanel" data-permission="audit.read">Audit Logs</a>
+                <a href="#ownerOperationsPanel" data-owner-only="true">Owner Operations</a>
+            </nav>
+            <section id="homepageDesigner" class="panel homepage-designer-panel" aria-labelledby="homepageDesignerTitle" data-permission="settings.read">
                 <div class="jobs-heading">
                     <div>
-                        <p class="eyebrow">MATAIMAKIN MAI SHI · READ-ONLY TA TSOHO</p>
-                        <h2 id="ownerAgentTitle">HAUSA FILM FINDER AI AGENT</h2>
-                        <p class="notice">Mai gudanarwa da ya shiga ne kawai zai iya amfani da waɗannan bincike. Ba sa canza ko share bayanai; ba sa gudanar da umarnin shell.</p>
+                        <p class="eyebrow">CINEORA VISUAL APP DESIGNER</p>
+                        <h2 id="homepageDesignerTitle">Homepage Designer</h2>
+                        <p>Design your homepage in Hausa and English. Preview changes before publishing.</p>
                     </div>
-                    <button id="refreshOwnerAgentButton" class="secondary" type="button">Sabunta rahoto</button>
                 </div>
-                <p id="ownerAgentStatus" class="message" role="status" aria-live="polite">Ana duba matsayin Agent…</p>
-                <div id="ownerAgentSummary" class="owner-agent-summary" aria-live="polite"></div>
-                <h3>Binciken da aka amince da su</h3>
-                <div class="owner-agent-actions">
-                    <button type="button" data-agent-task="health-check">Lafiyar app</button>
-                    <button type="button" data-agent-task="database-integrity">Ingancin database</button>
-                    <button type="button" data-agent-task="application-routes">Hanyoyin app</button>
-                    <button type="button" data-agent-task="media-tools">FFmpeg / fpcalc</button>
-                    <button type="button" data-agent-task="fingerprint-status">Matsayin fingerprints</button>
-                    <button type="button" data-agent-task="merlin-status">Merlin episodes</button>
-                    <button type="button" data-agent-task="activity-report">Rahoton ƙidaya</button>
+
+                <p id="homepageDesignerStatus" class="message" role="status" aria-live="polite">
+                    Loading homepage settings...
+                </p>
+
+                <div class="homepage-designer-grid">
+                    <div class="homepage-editor">
+                        <label for="homepageLanguage">Editing Language</label>
+                        <select id="homepageLanguage">
+                            <option value="en">English</option>
+                            <option value="ha">Hausa</option>
+                        </select>
+
+                        <label for="homepageEyebrow">Small Heading</label>
+                        <input id="homepageEyebrow" maxlength="100">
+
+                        <label for="homepageTitle">Main Heading</label>
+                        <textarea id="homepageTitle" rows="3" maxlength="240"></textarea>
+
+                        <label for="homepageDescription">Description</label>
+                        <textarea id="homepageDescription" rows="4" maxlength="600"></textarea>
+
+                        <h3>Homepage Appearance</h3>
+
+                        <label for="homepageBackground">Background Color</label>
+                        <input id="homepageBackground" type="color" value="#071b16">
+
+                        <label for="homepageAccent">Accent Color</label>
+                        <input id="homepageAccent" type="color" value="#75e9a9">
+
+                        <label for="homepageTextColor">Text Color</label>
+                        <input id="homepageTextColor" type="color" value="#ffffff">
+
+                        <label for="homepagePanelColor">Panel Color</label>
+                        <input id="homepagePanelColor" type="color" value="#102820">
+
+                        <label for="homepageHeroFile">Choose Homepage Hero Image</label>
+                        <input id="homepageHeroImage" type="hidden" value="">
+                        <input id="homepageHeroFile" type="file" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp">
+                        <button id="homepageHeroUploadButton" type="button" class="secondary">Upload Hero Image</button>
+                        <label for="homepageHeroImageScale">Hero Image Size: <strong id="homepageHeroImageScaleValue">100%</strong></label>
+                        <input id="homepageHeroImageScale" type="range" min="70" max="150" step="1" value="100">
+                        <p id="homepageHeroUploadStatus" aria-live="polite">Zaɓi hoto daga kwamfutarka.</p>
+
+                        <div class="homepage-promotion-editor">
+                            <h3>Promotion Section Editor</h3>
+
+                            <label for="homepagePromotionEyebrow">Promotion Small Heading</label>
+                            <input id="homepagePromotionEyebrow" maxlength="100">
+
+                            <label for="homepagePromotionTitle">Promotion Main Heading</label>
+                            <textarea id="homepagePromotionTitle" rows="3" maxlength="240"></textarea>
+
+                            <label for="homepagePromotionDescription">Promotion Description</label>
+                            <textarea id="homepagePromotionDescription" rows="4" maxlength="600"></textarea>
+
+                            <label for="homepagePromotionButtonText">Button Text</label>
+                            <input id="homepagePromotionButtonText" maxlength="100">
+
+                            <label for="homepagePromotionButtonHref">Button Link (example: #movies)</label>
+                            <input id="homepagePromotionButtonHref" maxlength="200">
+
+                            <label for="homepagePromotionCaption">Poster Caption</label>
+                            <input id="homepagePromotionCaption" maxlength="240">
+
+                            <h4>Promotion Poster</h4>
+                            <input id="homepagePromotionImage" type="hidden" value="">
+                            <input id="homepagePromotionFile" type="file" accept=".jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp">
+                            <button id="homepagePromotionUploadButton" type="button" class="secondary">Upload Promotion Poster</button>
+                            <p id="homepagePromotionUploadStatus" aria-live="polite">Choose a poster from your computer.</p>
+                        </div>
+                        <div class="homepage-sections-manager">
+                            <h3>Homepage Sections</h3>
+                            <p>Ja sassa sama ko ƙasa domin canza tsarinsu. Yi amfani da alamar akwatin domin ɓoye ko nuna sashe.</p>
+                            <ul id="homepageSectionsList" class="homepage-sections-list">
+                                <li data-section-id="hero" draggable="true">
+                                    <span class="homepage-drag-handle" aria-hidden="true">☰</span>
+                                    <span>Hero — Welcome Banner</span>
+                                    <label><input type="checkbox" data-section-visible="hero" checked> Show</label>
+                                </li>
+                                <li data-section-id="features" draggable="true">
+                                    <span class="homepage-drag-handle" aria-hidden="true">☰</span>
+                                    <span>Features</span>
+                                    <label><input type="checkbox" data-section-visible="features" checked> Show</label>
+                                </li>
+                                <li data-section-id="promotion" draggable="true">
+                                    <span class="homepage-drag-handle" aria-hidden="true">☰</span>
+                                    <span>Promotion</span>
+                                    <label><input type="checkbox" data-section-visible="promotion" checked> Show</label>
+                                </li>
+                            </ul>
+                            <p id="homepageSectionsStatus" aria-live="polite">An shirya sassan Homepage.</p>
+                        </div>
+                        <div class="homepage-designer-actions">
+                            <button id="homepagePreviewButton" type="button" class="secondary">Update Preview</button>
+                            <button id="homepageSaveDraftButton" type="button">Save Draft</button>
+                            <button id="homepagePublishButton" type="button">Publish Homepage</button>
+                        </div>
+
+                        <h3>Previous Versions</h3>
+                        <div id="homepageHistory" aria-live="polite"></div>
+                    </div>
+
+                    <div class="homepage-live-preview">
+                        <p class="eyebrow">LIVE PREVIEW</p>
+                        <div id="homepagePreview" class="homepage-preview-card">
+                            <span id="homepagePreviewEyebrow">CINEORA</span>
+                            <h2 id="homepagePreviewTitle">Discover Hausa Cinema</h2>
+                            <p id="homepagePreviewDescription">Explore Hausa movies and stories.</p>
+                            <div class="homepage-preview-image" id="homepagePreviewImage"></div>
+                        </div>
+
+                        <div id="homepagePromotionPreview" class="homepage-preview-card">
+                            <p id="homepagePreviewPromotionEyebrow">CINEORA</p>
+                            <h2 id="homepagePreviewPromotionTitle">A Better Experience, Faster Results.</h2>
+                            <p id="homepagePreviewPromotionDescription">Discover movies and chat with Mohammad AI.</p>
+                            <a id="homepagePreviewPromotionButton" class="primary-link" href="#movies">Start Exploring</a>
+                            <div id="homepagePreviewPromotionImage" class="homepage-preview-image"></div>
+                            <p id="homepagePreviewPromotionCaption">CINEORA · Discover Your Next Favorite Movie.</p>
+                        </div>
+                    </div>
                 </div>
-                <pre id="ownerAgentResult" class="owner-agent-result" aria-live="polite">Zaɓi binciken read-only domin ganin sakamakonsa.</pre>
+            </section>
+
+            <section id="globalSearchPanel" class="panel global-search-panel" aria-labelledby="globalSearchTitle" data-owner-only="true">
                 <div class="jobs-heading">
-                    <h3>Tarihin Agent</h3>
-                    <button id="refreshOwnerAgentHistoryButton" class="secondary" type="button">Sabunta tarihi</button>
+                    <div>
+                        <p class="eyebrow">CINEORA COMMAND CENTER</p>
+                        <h2 id="globalSearchTitle">Global Search</h2>
+                        <p>Nemo fina-finai, studios, users da processing jobs a wuri guda.</p>
+                    </div>
+                </div>
+
+                <label for="adminGlobalSearchInput">Bincike / Search</label>
+                <input
+                    id="adminGlobalSearchInput"
+                    type="search"
+                    maxlength="100"
+                    autocomplete="off"
+                    placeholder="Rubuta sunan fim, studio, username ko job..."
+                >
+
+                <p id="adminGlobalSearchStatus" class="message" role="status" aria-live="polite">
+                    Shigar da kalma domin fara bincike.
+                </p>
+
+                <div id="adminGlobalSearchResults" class="global-search-results" aria-live="polite"></div>
+            </section>
+            <section id="adminOverviewPanel" class="panel admin-overview" aria-labelledby="adminOverviewTitle" data-permission="overview.read">
+                <div class="jobs-heading">
+                    <div>
+                        <p class="eyebrow">CINEORA COMMAND CENTER</p>
+                        <h2 id="adminOverviewTitle">System Overview</h2>
+                        <p>Live status and real statistics from your CINEORA backend.</p>
+                    </div>
+                    <button id="refreshAdminOverview" class="secondary" type="button">Refresh Overview</button>
+                </div>
+
+                <p id="adminOverviewStatus" class="message" role="status" aria-live="polite">Waiting for administrator login...</p>
+
+                <div class="admin-overview-grid">
+                    <article class="admin-stat-card">
+                        <span>Server Health</span>
+                        <strong id="overviewServerHealth">Checking...</strong>
+                        <small id="overviewDatabase">Database: Checking...</small>
+                    </article>
+                    <article class="admin-stat-card">
+                        <span>Total Movies</span>
+                        <strong id="overviewMovieCount">—</strong>
+                        <small>Registered movies</small>
+                    </article>
+                    <article class="admin-stat-card">
+                        <span>Total Studios</span>
+                        <strong id="overviewStudioCount">—</strong>
+                        <small>Registered studios</small>
+                    </article>
+                    <article class="admin-stat-card">
+                        <span>Processing Jobs</span>
+                        <strong id="overviewJobCount">—</strong>
+                        <small id="overviewJobDetails">Processing information</small>
+                    </article>
+                    <article class="admin-stat-card"><span>Users</span><strong id="overviewUserCount">Loading…</strong><small id="overviewSuspendedUsers">Account status</small></article>
+                    <article class="admin-stat-card"><span>Open Reports</span><strong id="overviewReportCount">Loading…</strong><small>Community moderation</small></article>
+                    <article class="admin-stat-card"><span>Merlin Episodes</span><strong id="overviewEpisodeCount">Loading…</strong><small id="overviewFingerprintCount">Fingerprint records</small></article>
+                </div>
+                <h3>Alerts and pending tasks</h3><div id="adminOverviewAlerts" class="admin-overview-alerts" aria-live="polite"></div>
+                <h3>Recent administrative activity</h3><div id="adminOverviewActivity" class="admin-overview-activity" aria-live="polite"></div>
+            </section>
+            <section id="ownerAgentPanel" class="panel" aria-labelledby="ownerAgentTitle" data-owner-only="true">
+                <div class="jobs-heading">
+                    <div>
+                        <p class="eyebrow">OWNER ASSISTANT - READ-ONLY BY DEFAULT</p>
+                        <h2 id="ownerAgentTitle">CINEORA AGENT</h2>
+                        <p class="notice">Only signed-in administrators can use these checks. They do not modify or delete data or execute shell commands.</p>
+                    </div>
+                    <button id="refreshOwnerAgentButton" class="secondary" type="button">Refresh Report</button>
+                </div>
+                <p id="ownerAgentStatus" class="message" role="status" aria-live="polite">Checking Agent status...</p>
+                <div id="ownerAgentSummary" class="owner-agent-summary" aria-live="polite"></div>
+                <h3>Approved Checks</h3>
+                <div class="owner-agent-actions">
+                    <button type="button" data-agent-task="health-check">Application Health</button>
+                    <button type="button" data-agent-task="database-integrity">Database Integrity</button>
+                    <button type="button" data-agent-task="application-routes">Application Routes</button>
+                    <button type="button" data-agent-task="media-tools">FFmpeg / fpcalc</button>
+                    <button type="button" data-agent-task="fingerprint-status">Fingerprint Status</button>
+                    <button type="button" data-agent-task="merlin-status">Merlin episodes</button>
+                    <button type="button" data-agent-task="activity-report">Activity Report</button>
+                </div>
+                <pre id="ownerAgentResult" class="owner-agent-result" aria-live="polite">Select a read-only check to view its results.</pre>
+                <div class="jobs-heading">
+                    <h3>Agent History</h3>
+                    <button id="refreshOwnerAgentHistoryButton" class="secondary" type="button">Refresh History</button>
                 </div>
                 <div id="ownerAgentHistory" aria-live="polite"></div>
             </section>
 
-            <form id="movieForm" class="panel" enctype="multipart/form-data">
+            <!-- MOHAMMAD AI VISUAL DESIGNER -->
+            <section id="mohammadVisualDesigner" class="panel mvd-panel" data-permission="ai.read">
+                <div class="jobs-heading">
+                    <div>
+                        <p class="eyebrow">MOHAMMAD AI - VISUAL STUDIO</p>
+                        <h2>MOHAMMAD AI VISUAL DESIGNER</h2>
+                        <p>Design and customize Mohammad AI appearance for Desktop and Mobile.</p>
+                    </div>
+                    <span class="mvd-status" id="mvdStatus">Ready</span>
+                </div>
+                <div id="mohammadAiServiceStatus" class="admin-ai-status" role="status" aria-live="polite">Loading Mohammad AI service status…</div>
+                <section id="aiControlPanel" class="ai-control-panel" data-permission="ai.read" aria-labelledby="aiControlTitle">
+                    <h3 id="aiControlTitle">Provider and Model Controls</h3>
+                    <p>Only nonsecret model identifiers are stored here. Provider credentials remain in server environment configuration.</p>
+                    <form id="aiControlForm" class="admin-account-form">
+                        <label>Preferred provider<select name="primaryProvider"><option value="auto">Automatic fallback order</option><option value="gemini">Gemini</option><option value="openai">OpenAI</option><option value="ollama">Local Ollama</option></select></label>
+                        <label><input name="fallbackEnabled" type="checkbox"> Allow fallback to another configured provider</label>
+                        <label>Gemini model<input name="geminiModel" maxlength="120" autocomplete="off"></label>
+                        <label>OpenAI model<input name="openaiModel" maxlength="120" autocomplete="off"></label>
+                        <label>Ollama model<input name="ollamaModel" maxlength="120" autocomplete="off"></label>
+                        <button id="saveAiControlButton" type="submit">Save AI Controls</button>
+                        <p id="aiControlStatus" class="message" role="status" aria-live="polite"></p>
+                    </form>
+                    <h4>Provider-reported chat usage</h4><p id="aiCostStatus" class="notice">Usage is recorded only when a provider returns token counts. Costs are unavailable until a verified price schedule exists.</p>
+                    <div id="aiUsageList" aria-live="polite"></div>
+                </section>
+                <div class="mvd-toolbar">
+                    <label>
+                        Device Profile
+                        <select id="mvdDevice">
+                            <option value="desktop">Desktop</option>
+                            <option value="mobile">Mobile</option>
+                        </select>
+                    </label>
+                    <button type="button" id="mvdResetButton" class="secondary">Reset Profile</button>
+                    <button type="button" id="mvdSaveButton">Save &amp; Apply</button>
+                </div>
+                <div class="mvd-layout">
+                    <div class="mvd-controls">
+                        <h3>Avatar / Profile Image</h3>
+                        <label>
+                            Upload Avatar
+                            <input id="mvdAvatarFile" type="file" accept="image/jpeg,image/png,image/webp">
+                        </label>
+                        <p class="mvd-help">JPG, PNG or WebP. Maximum 5 MB.</p>
+                        <label>
+                            Avatar Size
+                            <input id="mvdAvatarSize" type="range" min="40" max="300" value="120">
+                            <output id="mvdAvatarSizeValue">120 px</output>
+                        </label>
+                        <label>
+                            Avatar Shape
+                            <select id="mvdAvatarShape">
+                                <option value="circle">Circle</option>
+                                <option value="rounded">Rounded</option>
+                                <option value="square">Square</option>
+                            </select>
+                        </label>
+                        <h3>Chat Panel</h3>
+                        <label>
+                            Panel Width
+                            <input id="mvdPanelWidth" type="range" min="50" max="100" value="100">
+                            <output id="mvdPanelWidthValue">100%</output>
+                        </label>
+                        <label>
+                            Panel Height
+                            <input id="mvdPanelHeight" type="range" min="250" max="1200" value="560">
+                            <output id="mvdPanelHeightValue">560 px</output>
+                        </label>
+                        <label>
+                            Panel Transparency
+                            <input id="mvdPanelOpacity" type="range" min="10" max="100" value="90">
+                            <output id="mvdPanelOpacityValue">90%</output>
+                        </label>
+                        <label>
+                            Panel Corner Radius
+                            <input id="mvdPanelRadius" type="range" min="0" max="60" value="24">
+                            <output id="mvdPanelRadiusValue">24 px</output>
+                        </label>
+                        <h3>Message Composer</h3>
+                        <label>
+                            Composer Width
+                            <input id="mvdComposerWidth" type="range" min="50" max="100" value="100">
+                            <output id="mvdComposerWidthValue">100%</output>
+                        </label>
+                        <label>
+                            Composer Transparency
+                            <input id="mvdComposerOpacity" type="range" min="10" max="100" value="95">
+                            <output id="mvdComposerOpacityValue">95%</output>
+                        </label>
+                        <label>
+                            Composer Corner Radius
+                            <input id="mvdComposerRadius" type="range" min="0" max="60" value="24">
+                            <output id="mvdComposerRadiusValue">24 px</output>
+                        </label>
+                        <h3>Buttons</h3>
+                        <label>
+                            Button Size
+                            <input id="mvdButtonSize" type="range" min="40" max="48" value="44">
+                            <output id="mvdButtonSizeValue">44 px</output>
+                        </label>
+                        <label>
+                            Button Corner Radius
+                            <input id="mvdButtonRadius" type="range" min="0" max="50" value="50">
+                            <output id="mvdButtonRadiusValue">50%</output>
+                        </label>
+                        <label>
+                            Button Text / Icon Color
+                            <input id="mvdButtonColor" type="color" value="#ffffff">
+                        </label>
+                        <label>
+                            Button Background
+                            <input id="mvdButtonBackground" type="color" value="#2563eb">
+                        </label>
+                        <h3>Mohammad AI Color Studio</h3>
+                        <label>Color Mode<select id="mvdColorMode"><option value="dark">Dark Mode</option><option value="light">Light Mode</option></select></label>
+                        <label>Background Color<input id="mvdColorBackground" type="color" value="#050f20"></label>
+                        <label>Chat Panel Color<input id="mvdColorPanel" type="color" value="#050f20"></label>
+                        <label>Text Color<input id="mvdColorText" type="color" value="#f8fafc"></label>
+                        <label>Muted Text Color<input id="mvdColorMuted" type="color" value="#94a3b8"></label>
+                        <label>Composer Color<input id="mvdColorComposer" type="color" value="#141e30"></label>
+                        <label>Accent Color<input id="mvdColorAccent" type="color" value="#3b82f6"></label>
+                        </label>
+                    </div>
+                    <div class="mvd-preview-area">
+                        <h3>Live Preview</h3>
+                        <div id="mvdPreview" class="mvd-preview">
+                            <div class="mvd-preview-card">
+                                <div class="mvd-preview-avatar" id="mvdPreviewAvatar">
+                                    <span>AI</span>
+                                </div>
+                                <h3>Mohammad AI</h3>
+                                <p>Your Hausa AI Assistant</p>
+                                <div class="mvd-preview-message">
+                                    Sannu! Ina sauraronka.
+                                </div>
+                                <div class="mvd-preview-composer">
+                                    <span>Rubuta saƙonka...</span>
+                                    <button type="button" tabindex="-1">➤</button>
+                                </div>
+                            </div>
+                        </div>
+                        <p class="mvd-help">Preview ne na saitunan da kake gyarawa. Ainihin Mohammad AI zai karɓi saitunan bayan Save &amp; Apply.</p>
+                    </div>
+                </div>
+            </section>
+            <!-- END MOHAMMAD AI VISUAL DESIGNER -->
+
+            <form id="movieForm" class="panel" enctype="multipart/form-data" data-permission="media.manage">
                 <div class="form-grid">
                     <label>Fayil ɗin fim da aka ba da izini
                         <input id="movieFile" name="movie" type="file" accept="video/*,.mkv,.mp4,.mov,.webm" required>
                     </label>
-                    <label>Poster (na daban)
+                    <label>Poster (Optional)
                         <input id="posterFile" name="poster" type="file" accept="image/jpeg,image/png,image/webp">
                     </label>
-                    <label>Asalin suna
+                    <label>Original Title
                         <input id="title" name="title" maxlength="200" required>
                     </label>
-                    <label>Sunan Hausa
+                    <label>Hausa Title
                         <input id="hausaTitle" name="hausaTitle" maxlength="200">
                     </label>
-                    <label>Harshe
+                    <label>Language
                         <input id="language" name="language" maxlength="100" placeholder="Hausa, Turanci">
                     </label>
-                    <label>Jarumai (raba da waƙafi)
-                        <input id="actors" name="actors" maxlength="1200" placeholder="Sunan jarumi, sunan jaruma">
+                    <label>Actors (comma-separated)
+                        <input id="actors" name="actors" maxlength="1200" placeholder="Actor names">
                     </label>
-                    <label>Studio mai dubbing
-                        <select id="studio" name="studio" required>
-                            <option value="">Zaɓi studio</option>
-                        </select>
+                    <label>Dubbing Studio
+                        <input id="studio" name="studio" type="text" maxlength="200" placeholder="Enter studio name" required>
                     </label>
-                    <label>Shekarar fitarwa
+                    <label>Release Year
                         <input id="year" name="year" type="number" min="1888" max="2100">
                     </label>
-                    <label>Season (idan fim ne mai jerin sassa)
+                    <label>Season (if this is a series)
                         <input id="seasonNumber" name="seasonNumber" type="number" min="1" max="999">
                     </label>
-                    <label>Episode (idan ya dace)
+                    <label>Episode (if applicable)
                         <input id="episodeNumber" name="episodeNumber" type="number" min="1" max="999">
                     </label>
-                    <label>Ƙasar asali
+                    <label>Country of Origin
                         <input id="country" name="country" maxlength="100">
                     </label>
-                    <label>Kashi na fim (raba da waƙafi)
+                    <label>Movie Genres (comma-separated)
                         <input id="categories" name="categories" maxlength="300" placeholder="Drama, Adventure">
                     </label>
-                    <label class="wide-field">Bayani
+                    <label class="wide-field">Description
                         <textarea id="description" name="description" maxlength="5000" rows="4"></textarea>
                     </label>
                 </div>
-                <p class="notice">Domin Chrome, MP4 mai H.264/AAC ya fi dacewa. AVI, MKV da MOV za a mayar da su MP4 yayin kunna su; ana buƙatar FFmpeg.</p>
-                <p class="notice">Tsarin zai yi amfani da FFmpeg da Chromaprint. Ba za a nuna gane fim a matsayin nasara ba sai an samar da ainihin fingerprints.</p>
+                <p class="notice">For Chrome, MP4 with H.264/AAC is recommended. AVI, MKV, and MOV files are converted to MP4 during playback; FFmpeg is required.</p>
+                <p class="notice">The system uses FFmpeg and Chromaprint. A movie will not be marked as successfully recognized until genuine fingerprints have been generated.</p>
                 <label class="permission-check">
                     <input id="permissionConfirmed" name="permissionConfirmed" type="checkbox" value="true" required>
-                    Na tabbatar cewa ina da izinin amfani da sarrafa wannan fim da poster.
+                    I confirm that I have permission to use and process this movie and its poster.
                 </label>
-                <button id="processButton" type="submit">Ajiye fim kuma fara sarrafawa</button>
+                <button id="processButton" type="submit">Save Movie and Start Processing</button>
                 <p id="formMessage" class="message" role="status"></p>
             </form>
 
-            <form id="movieBulkForm" class="panel">
-                <h2>Bulk Upload na fina-finai</h2>
-                <p class="notice">Zaɓi bidiyo da yawa. Sunan kowane fayil zai zama taken farko; za ka iya gyara sauran bayanai bayan upload. Ana turawa ɗaya bayan ɗaya don nuna ci gaba da kuskuren kowane fayil.</p>
-                <label>Bidiyoyi
+            <form id="movieBulkForm" class="panel" data-permission="media.manage"
+                <h2>Bulk Movie Upload</h2>
+                <p class="notice">Select multiple videos to upload in a single request. Each filename becomes the initial title, posters are generated automatically, and movie details can be edited after upload.</p>
+                <label>Videos
                     <input id="movieBulkFiles" type="file" accept="video/*,.mkv,.mp4,.mov,.webm,.avi,.m4v,.mpg,.mpeg" multiple required>
                 </label>
                 <div class="form-grid">
                     <label>Dubbing studio
-                        <input id="movieBulkStudio" value="Algaita Dub Studio" maxlength="200" required>
+                        <select id="movieBulkStudio" required>
+                            <option value="">Select Dubbing Studio</option>
+                        </select>
                     </label>
-                    <label>Harshe
+                    <label>Language
                         <input id="movieBulkLanguage" value="Hausa" maxlength="100">
                     </label>
-                    <label>Shekara
+                    <label>Year
                         <input id="movieBulkYear" type="number" min="1888" max="2100">
                     </label>
-                    <label>Ƙasar asali
+                    <label>Country of Origin
                         <input id="movieBulkCountry" maxlength="100">
                     </label>
-                    <label>Jarumai iri ɗaya (raba da waƙafi)
+                    <label>Shared Actors (comma-separated)
                         <input id="movieBulkActors" maxlength="1200">
                     </label>
                 </div>
                 <label class="permission-check">
                     <input id="movieBulkPermission" type="checkbox" required>
-                    Na tabbatar ina da izinin sarrafa dukkan bidiyoyin da na zaɓa.
+                    I confirm that I have permission to process all selected videos.
                 </label>
-                <button id="movieBulkUploadButton" type="submit">Loda fina-finai da aka zaɓa</button>
+                <button id="movieBulkUploadButton" type="submit">Upload Selected Movies</button>
                 <progress id="movieBulkProgress" max="100" value="0" hidden></progress>
                 <div id="movieBulkStatus" class="message" role="status" aria-live="polite"></div>
+                <div id="movieBulkResults" class="message" aria-live="polite"></div>
             </form>
 
-            <section id="merlinManagement" class="panel">
+            <section id="merlinManagement" class="panel" data-permission="media.read">
                 <div class="jobs-heading">
                     <div>
-                        <h2>Tarin Merlin — episodes 10</h2>
-                        <p class="notice">Loda episodes ɗaya bayan ɗaya, ko zaɓi fayiloli da sunayensu ke ɗauke da lambar episode, misali Merlin 01.mp4. Domin iPhone/Safari, MP4 mai H.264 da AAC shi ne mafi dacewa; wasu codecs na MKV, AVI ko WebM ba za su kunna ba.</p>
+                        <h2>Merlin Collection · 10 Episodes</h2>
+                        <p class="notice">Upload episodes individually, or select files whose names contain the episode number, such as Merlin 01.mp4. For iPhone/Safari, MP4 with H.264 and AAC is recommended; some MKV, AVI, and WebM codecs may not play.</p>
                     </div>
-                    <button id="refreshMerlinButton" class="secondary" type="button">Sabunta slots</button>
+                    <button id="refreshMerlinButton" class="secondary" type="button">Refresh Slots</button>
                 </div>
                 <form id="merlinMovieBulkForm" class="merlin-movie-upload-form">
                     <h3>Movie Upload and Automatic Fingerprinting</h3>
-                    <p class="notice">Zaɓi episodes da yawa daga Desktop ko wani babban fayil. Ana ɗora su ɗaya bayan ɗaya zuwa <code>uploads/movies/merlin/</code>; kowane bidiyo yana samun movie record da fingerprint job dabam.</p>
+                    <p class="notice">Select multiple episodes from your desktop or a folder. They are uploaded individually to <code>uploads/movies/merlin/</code>; each video receives its own movie record and fingerprint job.</p>
                     <input id="merlinMovieFiles" type="file" accept="video/*,.mkv,.mp4,.mov,.webm,.avi,.m4v,.mpg,.mpeg" multiple hidden>
                     <button id="selectMerlinMoviesButton" type="button">SELECT MOVIES</button>
-                    <p id="selectedMerlinMovieNames" class="message" aria-live="polite">Ba a zaɓi bidiyo ba tukuna.</p>
+                    <p id="selectedMerlinMovieNames" class="message" aria-live="polite">No videos selected yet.</p>
                     <div class="merlin-movie-metadata">
                         <label for="merlinMovieStudio">Dubbing studio
-                            <input id="merlinMovieStudio" value="Algaita Dub Studio" maxlength="200" required>
+                            <input id="merlinMovieStudio" type="text" maxlength="200" placeholder="Enter studio name" required>
                         </label>
                         <label for="merlinMovieYear">Shekarar fitarwa (zaɓi ne)
                             <input id="merlinMovieYear" type="number" min="1888" max="2100" inputmode="numeric">
                         </label>
-                        <label for="merlinMovieLanguage">Harshe
+                        <label for="merlinMovieLanguage">Language
                             <input id="merlinMovieLanguage" value="Hausa" maxlength="100">
                         </label>
-                        <label for="merlinMovieActors">Jarumai (raba da waƙafi)
+                        <label for="merlinMovieActors">Actors (comma-separated)
                             <input id="merlinMovieActors" maxlength="1200">
                         </label>
                     </div>
                     <label class="permission-check">
                         <input id="merlinMoviePermission" type="checkbox" required>
-                        Na tabbatar cewa ina da izinin amfani da sarrafa kowane bidiyon da aka zaɓa.
+                        I confirm that I have permission to use and process every selected video.
                     </label>
-                    <button id="merlinMovieUploadButton" type="submit">Loda kuma saka a fingerprint queue</button>
-                    <label class="progress-label" for="merlinMovieUploadProgress">Ci gaban lodawa</label>
+                    <button id="merlinMovieUploadButton" type="submit">Upload and Add to Fingerprint Queue</button>
+                    <label class="progress-label" for="merlinMovieUploadProgress">Upload Progress</label>
                     <progress id="merlinMovieUploadProgress" max="100" value="0" hidden></progress>
                     <p id="merlinMovieBulkStatus" class="message" role="status" aria-live="polite"></p>
                     <div id="merlinMovieQueue" class="merlin-movie-queue" aria-live="polite"></div>
                 </form>
                 <form id="merlinBulkForm" class="merlin-bulk-form">
-                    <label>Bulk upload na bidiyo
+                    <label>Bulk Video Upload
                         <input id="merlinBulkFiles" type="file" accept="video/*,.mkv,.mp4,.mov,.webm" multiple>
                     </label>
-                    <button id="merlinBulkButton" type="submit">Loda fayilolin da aka zaɓa</button>
+                    <button id="merlinBulkButton" type="submit">Upload Selected Files</button>
                     <progress id="merlinBulkProgress" max="100" value="0" hidden></progress>
                     <p id="merlinBulkStatus" class="message" role="status"></p>
                 </form>
                 <div id="merlinSlots" class="merlin-admin-grid" aria-live="polite"></div>
             </section>
 
-            <section class="panel">
+            <section class="panel" id="studioManagement" data-permission="media.read">
                 <h2>Studio Management</h2>
                 <form id="studioForm" class="form-grid">
-                    <label>Sunan studio
-                        <input id="studioName" name="name" maxlength="200" required>
+                    <label>Studio Name
+                        <input id="studioName" name="name" type="text" value="Sultan Studio" placeholder="Enter studio name a nan" maxlength="200" autocomplete="organization" required>
                     </label>
-                    <label>Matsayin izini
+                    <label>Permission Status
                         <select id="studioPermissionStatus" name="permissionStatus" required>
-                            <option value="unverified">Ba a tantance ba</option>
-                            <option value="pending">Ana jira</option>
-                            <option value="verified">An tabbatar</option>
-                            <option value="not-authorized">Ba a ba da izini ba</option>
+                            <option value="unverified">Unverified</option>
+                            <option value="pending">Pending</option>
+                            <option value="verified">Verified</option>
+                            <option value="not-authorized">Not Authorized</option>
                         </select>
                     </label>
-                    <label class="wide-field">Hanyoyin da aka ba da izini (ɗaya a kowane layi)
+                    <label class="wide-field">Authorized URLs (one per line)
                         <textarea id="studioLinks" name="authorizedLinks" rows="3"></textarea>
                     </label>
-                    <button type="submit">Yi rijistar studio</button>
+                    <button type="submit">Save Studio</button>
                 </form>
                 <p id="studioMessage" class="message" role="status"></p>
             </section>
 
-            <section class="panel">
+            <section class="panel" id="movieRegistry" data-permission="media.read">
                 <div class="jobs-heading">
-                    <h2>Rijistar fina-finai da izini</h2>
-                    <button id="refreshMoviesButton" class="secondary" type="button">Sabunta</button>
+                    <h2>Movie Registry and Permissions</h2>
+                    <button id="refreshMoviesButton" class="secondary" type="button">Refresh</button>
                 </div>
-                <p class="notice">Tsoffin bayanai an shigo da su ba tare da amincewar izini ba. Tabbatar da haƙƙin amfani kafin a nuna su ga jama'a.</p>
+                <p class="notice">Legacy records were imported without verified permission. Confirm usage rights before making them publicly available.</p>
                 <div id="adminMoviesList"></div>
             </section>
+            <section id="actorsPanel" class="panel" data-permission="media.read" aria-labelledby="actorsTitle">
+                <div class="jobs-heading"><div><p class="eyebrow">FILM INTELLIGENCE</p><h2 id="actorsTitle">Actors and Cast</h2><p>Uses the existing Actor Intelligence tables; legacy cast fields remain intact.</p></div><button id="refreshActorsButton" class="secondary" type="button">Refresh Actors</button></div>
+                <form id="createActorForm" class="admin-account-form" data-permission="media.manage">
+                    <label>Actor name<input name="canonicalName" maxlength="160" required></label>
+                    <label>Biography<textarea name="biography" maxlength="4000" rows="3"></textarea></label>
+                    <label>Country<input name="country" maxlength="120"></label>
+                    <label>Industry<input name="industry" maxlength="120"></label>
+                    <label>Languages (comma separated)<input name="languages" maxlength="500"></label>
+                    <button type="submit">Add Actor</button><p id="actorStatus" class="message" role="status" aria-live="polite"></p>
+                </form>
+                <form id="addCastForm" class="admin-account-form" data-permission="media.manage">
+                    <h3>Link an actor to a movie</h3>
+                    <label>Movie ID<input name="movieId" required autocomplete="off"></label>
+                    <label>Actor<select name="actorId" required></select></label>
+                    <label>Character name<input name="characterName" maxlength="160" required></label>
+                    <label>Role<select name="roleType"><option value="unknown">Unknown</option><option value="lead">Lead</option><option value="supporting">Supporting</option><option value="guest">Guest</option><option value="cameo">Cameo</option></select></label>
+                    <button type="submit">Add Cast Link</button>
+                </form>
+                <form id="loadMovieCastForm" class="admin-account-form" data-permission="media.read">
+                    <h3>Browse and review movie cast</h3><label>Movie ID<input name="movieId" required autocomplete="off"></label>
+                    <button type="submit">Load Cast</button><div id="movieCastList" aria-live="polite"></div>
+                </form>
+                <div id="actorsList" aria-live="polite"></div>
+            </section>
 
-            <section class="panel">
+            <section class="panel" id="processingJobs" data-permission="media.read">
                 <div class="jobs-heading">
-                    <h2>Ci gaban sarrafawa</h2>
-                    <button id="refreshJobsButton" class="secondary" type="button">Sabunta</button>
+                    <h2>Processing Progress</h2>
+                    <button id="refreshJobsButton" class="secondary" type="button">Refresh</button>
                 </div>
                 <div id="jobsList" aria-live="polite"></div>
             </section>
 
-            <section class="panel">
+            <section class="panel" id="nexusAnalysisPanel" data-permission="media.read">
+                <div class="jobs-heading"><div><h2>NEXUS Film Analysis</h2><p id="nexusAnalysisSummary">Loading approved movies…</p></div>
+                    <button id="refreshNexusAnalysisButton" class="secondary" type="button">Refresh analysis</button></div>
+                <div id="nexusAnalysisJobs" aria-live="polite"></div>
+            </section>
+
+            <section class="panel" id="communityReports" data-permission="community.read">
                 <div class="jobs-heading">
-                    <h2>Rahotannin al'umma</h2>
-                    <button id="refreshReportsButton" class="secondary" type="button">Sabunta rahotanni</button>
+                    <h2>Community Reports</h2>
+                    <button id="refreshReportsButton" class="secondary" type="button">Refresh Reports</button>
                 </div>
                 <p class="notice">Masu gudanarwa ne kawai za su iya duba rahotanni ko cire abun da bai dace ba.</p>
                 <div id="socialReportsList" aria-live="polite"></div>
             </section>
 
-            <section class="panel">
+            <section class="panel" id="communityAccounts" data-permission="users.read">
                 <div class="jobs-heading">
-                    <h2>Asusun al'umma</h2>
-                    <button id="refreshSocialUsersButton" class="secondary" type="button">Sabunta asusu</button>
+                    <h2>Community Accounts</h2>
+                    <button id="refreshSocialUsersButton" class="secondary" type="button">Refresh Accounts</button>
                 </div>
                 <div id="socialUsersList" aria-live="polite"></div>
+            </section>
+            <section id="communityContentPanel" class="panel" data-permission="community.read" aria-labelledby="communityContentTitle">
+                <div class="jobs-heading"><div><p class="eyebrow">COMMUNITY SAFETY</p><h2 id="communityContentTitle">Posts and Creator Promotion</h2></div><button id="refreshCommunityPosts" class="secondary" type="button">Refresh</button></div>
+                <label>Search posts<input id="communityPostSearch" type="search" maxlength="120"></label>
+                <p>Promotional views are recorded separately from organic views and never alter organic view records.</p>
+                <p id="communityContentStatus" class="message" role="status" aria-live="polite"></p><div id="communityPostsList" aria-live="polite"></div>
+                <div class="jobs-heading"><h3>Admin View Booster History</h3><button id="refreshBoostHistory" class="secondary" type="button">Refresh History</button></div>
+                <div id="boostHistoryList" aria-live="polite"></div>
+            </section>
+            <section id="userCreditManagement" class="panel" data-permission="credits.read" aria-labelledby="userCreditManagementTitle">
+                <div class="jobs-heading"><div><p class="eyebrow">USER USAGE</p><h2 id="userCreditManagementTitle">Credits and Film Search Limits</h2><p>Review balances, completed Mohammad AI responses, daily searches, and the audit history for each account.</p></div><button id="refreshCreditsButton" class="secondary" type="button">Refresh Usage</button></div>
+                <form id="creditSettingsForm" class="admin-account-form" data-permission="credits.configure">
+                    <h3>Platform Defaults</h3>
+                    <label>Credits for new accounts<input name="startingCredits" type="number" min="0" max="1000000" required></label>
+                    <label>Credits per Mohammad AI response<input name="aiResponseCost" type="number" min="1" max="1000000" required></label>
+                    <label>Film title searches per 24 hours<input name="dailyFilmSearchLimit" type="number" min="1" max="1000000" required></label>
+                    <button type="submit">Save Usage Settings</button><p id="creditSettingsStatus" class="message" role="status" aria-live="polite"></p>
+                </form>
+                <div class="table-scroll"><table><thead><tr><th>User</th><th>Credits</th><th>AI responses</th><th>AI credits used</th><th>Film searches</th><th>Window began</th><th>Review</th></tr></thead><tbody id="creditUsersList"></tbody></table></div>
+                <section id="creditUserDetails" class="panel" hidden aria-live="polite"></section>
+            </section>
+            <section id="adminAccountsPanel" class="panel" data-owner-only="true" aria-labelledby="adminAccountsTitle">
+                <div class="jobs-heading"><div><p class="eyebrow">OWNER ACCESS</p><h2 id="adminAccountsTitle">Admin Accounts</h2><p>Grant only the permissions each administrator needs. Changes revoke existing sessions.</p></div></div>
+                <form id="createAdminAccountForm" class="admin-account-form">
+                    <label>Username<input name="username" minlength="3" maxlength="40" required autocomplete="off"></label>
+                    <label>Temporary password<input name="password" type="password" minlength="14" maxlength="256" required autocomplete="new-password"></label>
+                    <fieldset><legend>Permissions</legend><div id="newAdminPermissions" class="admin-permission-options"></div></fieldset>
+                    <button type="submit">Create Admin</button><p id="adminAccountsStatus" class="message" role="status" aria-live="polite"></p>
+                </form>
+                <div id="adminAccountsList" aria-live="polite"></div>
+            </section>
+            <section id="auditLogPanel" class="panel" data-permission="audit.read" aria-labelledby="auditLogTitle">
+                <div class="jobs-heading"><div><p class="eyebrow">ACCOUNTABILITY</p><h2 id="auditLogTitle">Administrative Audit Log</h2></div><button id="refreshAuditLogs" class="secondary" type="button">Refresh</button></div>
+                <p id="auditLogsStatus" class="message" role="status" aria-live="polite"></p><div id="auditLogsList" aria-live="polite"></div>
+            </section>
+            <section id="ownerOperationsPanel" class="panel" data-owner-only="true" aria-labelledby="ownerOperationsTitle">
+                <div class="jobs-heading"><div><p class="eyebrow">OWNER ONLY</p><h2 id="ownerOperationsTitle">Operations and Backup Status</h2><p>No restore action is available here. Backup creation requires application downtime and an explicit external destination.</p></div><button id="refreshOwnerOperations" class="secondary" type="button">Refresh Status</button></div>
+                <p id="ownerOperationsStatus" class="message" role="status" aria-live="polite"></p>
+                <div id="ownerOperationsDetails" class="admin-overview-grid" aria-live="polite"></div>
+                <button id="verifyLatestBackup" class="secondary" type="button">Verify Latest Backup</button><p id="backupVerificationStatus" class="message" role="status" aria-live="polite"></p>
+                <details><summary>Safe manual backup workflow</summary><ol><li>Stop CINEORA so media files and the database remain consistent.</li><li>Set <code>$env:HF_BACKUP_QUIESCED = "YES"</code> for the backup command only.</li><li>Run <code>node scripts/backup.js create --destination "&lt;separate-existing-backup-folder&gt;"</code>.</li><li>Run <code>Remove-Item Env:HF_BACKUP_QUIESCED</code> after the backup completes.</li><li>Restart CINEORA. The Owner panel can verify the newest backup when a separate <code>CINEORA_BACKUP_DIR</code> is configured on the server.</li></ol></details>
             </section>
         </section>
     </main>
     <script src="/admin/merlin-episode.js" defer></script>
     <script src="/admin/admin.js" defer></script>
+    <script src="/admin/mohammad-visual-designer.js" defer></script>
+    <script src="/admin/homepage-designer.js" defer></script>
 </body>
 </html>

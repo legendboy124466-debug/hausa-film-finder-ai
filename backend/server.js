@@ -12,20 +12,37 @@ loadFileSecrets();
 const express = require("express");
 const multer = require("multer");
 const { createAdminSessionStore } = require("./admin-sessions");
+const { ADMIN_PERMISSIONS, parsePermissions, permissionForAdminRequest, createPermissionMiddleware } = require("./admin-permissions");
+const { createAdminAccountRoutes, verifyAdminPassword } = require("./admin-accounts");
+const { recordAdminAudit } = require("./admin-audit");
+const { createAiAdminRoutes } = require("./ai-admin");
+const { createActorAdminRoutes } = require("./actor-admin");
+const { createAdminOperationsRoutes } = require("./admin-operations");
+const { createCreditRoutes } = require("./credit-routes");
+const { createRequestRateLimit, createConcurrentMediaLimit } = require("./media-guards");
 const { database, rowToMovie, getSharedMerlinPoster, getMerlinEpisodePoster } = require("./database");
-const { enqueueJob, resumeInterruptedJobs, retryJob, verifyFingerprints } = require("./processor");
+const { enqueueJob, resumeInterruptedJobs, retryJob, verifyFingerprints, stopAcceptingJobs, waitForIdle: waitForFingerprintIdle } = require("./processor");
+const { createNexusAnalysisWorker } = require("./nexus-analysis-worker");
+const { installGracefulShutdown, installShutdownRequestGate } = require("./graceful-shutdown");
 const {
     probeMedia,
+    generateMoviePoster,
     probeAudio,
+    probeImage,
+    validateSampleDuration,
     createImageFingerprintFromFile,
     createSampleFingerprints,
     ensureChromePlayback
 } = require("./media");
-const { createSocialRoutes, notifyStudioFollowers, cleanupSocialUpload } = require("./social");
+const { createSocialRoutes, notifyStudioFollowers, cleanupSocialUpload, requireSocialUser, getSocialUserForRequest, authorizeDirectCall, notify } = require("./social");
+const { withDailyFilmSearch } = require("./user-credits");
+const { createDirectCalls } = require("./direct-calls");
+const { createMohammadAiRoutes, checkMediaTools } = require("./mohammad-ai");
+const { createHomepageSettingsRoutes } = require("./homepage-settings");
 const { isTrustedOrigin, isCrossSiteAppRequest } = require("./app-origins");
 const merlinEpisodeNumberFromFilename = require("../admin/merlin-episode");
-const { getAIResponse, formatAIResponse, sanitizePrompt } = "./ai";
-const { loadUsers, hashPassword, validatePassword, generateSessionId, createSession, getSession, invalidateSession, checkRateLimit } = "./users";
+const { getAIResponse, formatAIResponse, sanitizePrompt } = require("./ai");
+const { loadUsers, hashPassword, validatePassword, validatePasswordLength, generateSessionId, createSession, getSession, invalidateSession, checkRateLimit } = require("./users");
 const {
     imageMatch,
     visualVideoMatch,
@@ -43,19 +60,48 @@ const movieUploads = path.resolve(process.env.MOVIE_UPLOAD_DIR || path.join(uplo
 const posterUploads = path.resolve(process.env.POSTER_UPLOAD_DIR || path.join(uploadsRoot, "posters"));
 const sampleUploads = path.resolve(process.env.SAMPLE_UPLOAD_DIR || path.join(uploadsRoot, "samples"));
 const merlinUploads = path.resolve(process.env.MERLIN_UPLOAD_DIR || path.join(uploadsRoot, "merlin"));
+const mohammadAiUploads = path.resolve(process.env.MOHAMMAD_AI_UPLOAD_DIR || path.join(uploadsRoot, "mohammad-ai"));
 const merlinMovieUploads = path.resolve(
     process.env.MERLIN_MOVIE_UPLOAD_DIR || path.join(uploadsRoot, "movies", "merlin")
 );
-for (const directory of [movieUploads, posterUploads, sampleUploads, merlinUploads, merlinMovieUploads]) {
+const maxUploadBytes = Number(process.env.MAX_UPLOAD_BYTES || 150 * 1024 * 1024); // 150 MB max for short video clips
+const nexusAnalysisWorker = createNexusAnalysisWorker({
+    database,
+    movieRoots: [movieUploads, merlinMovieUploads],
+    concurrency: 1,
+    maxMediaBytes: Math.min(maxUploadBytes, 150 * 1024 * 1024)
+});
+for (const directory of [movieUploads, posterUploads, sampleUploads, merlinUploads, merlinMovieUploads, mohammadAiUploads]) {
     fs.mkdirSync(directory, { recursive: true });
 }
 
-const maxUploadBytes = Number(process.env.MAX_UPLOAD_BYTES || 150 * 1024 * 1024); // 150 MB max for short video clips
 const videoExtensions = new Set([".mp4", ".mkv", ".mov", ".webm", ".avi", ".m4v", ".mpg", ".mpeg"]);
 const audioExtensions = new Set([".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac", ".opus", ".webm"]);
 const imageExtensions = new Set([".jpg", ".jpeg", ".png", ".webp", ".bmp"]);
 const rateLimits = new Map();
+const actionRateLimits = new Map();
 const nativeAdminSessions = createAdminSessionStore();
+const identifyMediaRateLimit = createRequestRateLimit({
+    limit: 20,
+    windowMs: 10 * 60 * 1000
+});
+const mohammadMediaRateLimit = createRequestRateLimit({
+    limit: 6,
+    windowMs: 10 * 60 * 1000,
+    keysForRequest: (request) => [
+        request.ip || request.socket?.remoteAddress || "unknown",
+        request.user?.id ? `user:${request.user.id}` : null
+    ]
+});
+const mediaProcessingLimit = createConcurrentMediaLimit(2);
+const directCalls = createDirectCalls({
+    database,
+    requireUser: requireSocialUser,
+    authorizeDirectCall,
+    notify,
+    sameOrigin,
+    isTrustedOrigin
+});
 
 function safeEqualText(left, right) {
     const leftHash = crypto.createHash("sha256").update(String(left)).digest();
@@ -69,15 +115,34 @@ function setSessionCookie(response, token, request) {
     const sameSite = crossSite ? "None" : "Strict";
     response.setHeader(
         "Set-Cookie",
-        `hf_admin=${token}; Path=/api/admin; HttpOnly; SameSite=${sameSite}${secure}; Max-Age=28800`
+        `hf_admin=${token}; Path=/api; HttpOnly; SameSite=${sameSite}${secure}; Max-Age=28800`
     );
 }
 
-function createSessionToken(username) {
+function setUserSessionCookie(response, token, request) {
+    const crossSite = isCrossSiteAppRequest(request);
+    const secure = crossSite || process.env.NODE_ENV === "production" ? "; Secure" : "";
+    const sameSite = crossSite ? "None" : "Strict";
+    response.setHeader(
+        "Set-Cookie",
+        `hf_user=${token}; Path=/api; HttpOnly; SameSite=${sameSite}${secure}; Max-Age=28800`
+    );
+}
+
+function getRequestCookie(request, name) {
+    const prefix = name + "=";
+    const part = (request.headers.cookie || "").split(";")
+        .map(value => value.trim())
+        .find(value => value.startsWith(prefix));
+    return part ? decodeURIComponent(part.slice(prefix.length)) : null;
+}
+
+function createSessionToken(username, claims = {}) {
     const secret = process.env.SESSION_SECRET;
     const payload = Buffer.from(JSON.stringify({
         username,
-        expiresAt: Date.now() + 8 * 60 * 60 * 1000
+        expiresAt: Date.now() + 8 * 60 * 60 * 1000,
+        ...claims
     })).toString("base64url");
     const signature = crypto.createHmac("sha256", secret).update(payload).digest("base64url");
     return `${payload}.${signature}`;
@@ -109,6 +174,56 @@ function adminReady() {
     );
 }
 
+function adminSessionDigest(sessionId) {
+    return crypto.createHash("sha256").update(sessionId).digest("hex");
+}
+
+function loadAdminAccount(username) {
+    if (!username) return null;
+    return database.prepare(`
+        SELECT id, username, password_hash, password_salt, permissions_json, is_suspended, session_version
+        FROM admin_accounts WHERE username = ?
+    `).get(username) || null;
+}
+
+function adminPrincipal(session, nativeSession = false) {
+    if (!session || typeof session.username !== "string") return null;
+    const ownerUsername = process.env.ADMIN_USERNAME || "";
+    if (ownerUsername && safeEqualText(session.username, ownerUsername)) {
+        return {
+            id: "configured-owner",
+            username: ownerUsername,
+            role: "owner",
+            permissions: [...ADMIN_PERMISSIONS],
+            sessionId: session.sessionId || null
+        };
+    }
+
+    const account = loadAdminAccount(session.username);
+    if (!account || account.is_suspended) return null;
+    if (!Number.isSafeInteger(session.sessionVersion) ||
+        session.sessionVersion !== account.session_version) return null;
+    if (!nativeSession) {
+        if (typeof session.sessionId !== "string") return null;
+        const storedSession = database.prepare(`
+            SELECT id FROM admin_sessions
+            WHERE admin_id = ? AND token_hash = ? AND session_version = ?
+                AND revoked_at IS NULL AND expires_at > ?
+        `).get(account.id, adminSessionDigest(session.sessionId), account.session_version, new Date().toISOString());
+        if (!storedSession) return null;
+    }
+    return {
+        id: account.id,
+        username: account.username,
+        role: "admin",
+        permissions: parsePermissions(account.permissions_json),
+        sessionId: session.sessionId || null,
+        sessionVersion: account.session_version
+    };
+}
+
+const { requireOwner, requirePermission } = createPermissionMiddleware();
+
 function requireAdmin(request, response, next) {
     const authorization = request.get("authorization") || "";
     const bearer = /^Bearer ([A-Za-z0-9_-]{43})$/.exec(authorization);
@@ -122,11 +237,55 @@ function requireAdmin(request, response, next) {
             ?.slice("hf_admin=".length);
         session = verifySessionToken(cookieToken);
     }
-    if (!session || !safeEqualText(session.username, process.env.ADMIN_USERNAME || "")) {
+    const principal = adminPrincipal(session, Boolean(authorization));
+    if (!principal) {
         response.status(401).json({ error: "Dole ne mai gudanarwa ya fara shiga." });
         return;
     }
-    request.admin = session;
+    const requiredPermission = permissionForAdminRequest(request.method, request.path);
+    if (principal.role !== "owner" && requiredPermission &&
+        (requiredPermission === "owner.only" || !principal.permissions.includes(requiredPermission))) {
+        recordAdminAudit(database, {
+            actor: principal,
+            action: "authorization-denied",
+            targetType: "admin-route",
+            targetId: "",
+            outcome: "failure",
+            details: { method: request.method, route: request.path.slice(0, 120) }
+        });
+        response.status(403).json({ error: "This Admin account does not have permission for this action." });
+        return;
+    }
+    request.admin = principal;
+    if (!["GET", "HEAD", "OPTIONS"].includes(request.method)) {
+        response.once("finish", () => {
+            try {
+                const route = request.route?.path || request.path;
+                const category = route.match(/^\/api\/(?:admin|mohammad-ai)\/([a-z-]+)/)?.[1] || "admin";
+                const targetId = request.params?.id || request.params?.episode || request.params?.studioId || "";
+                recordAdminAudit(database, {
+                    actor: principal,
+                    action: `${request.method} ${route}`,
+                    targetType: category,
+                    targetId: String(targetId),
+                    outcome: response.statusCode < 400 ? "success" : "failure",
+                    details: { method: request.method, statusCode: response.statusCode }
+                });
+            } catch {
+                console.error("[admin-audit] Failed to persist an administrative action.");
+            }
+        });
+    }
+    next();
+}
+
+function requireUploader(request, response, next) {
+    if (!request.user || request.user.role !== "uploader") {
+        response.status(403).json({
+            error: "Ba ka da izinin upload fim. Uploader kawai zai iya amfani da wannan."
+        });
+        return;
+    }
     next();
 }
 
@@ -138,6 +297,69 @@ function sameOrigin(request, response, next) {
         return;
     }
     next();
+}
+
+function requireUser(request, response, next) {
+    const token = getRequestCookie(request, "hf_user");
+    const session = getSession(token);
+
+    if (!session || typeof session.username !== "string") {
+        return response.status(401).json({
+            error: "Dole ne ka fara shiga kafin amfani da Mohammad AI."
+        });
+    }
+
+    const users = loadUsers();
+    const user = users[session.username];
+
+    if (!user) {
+        return response.status(401).json({
+            error: "Ba a tabbatar da asusunka ba. Ka sake shiga."
+        });
+    }
+
+    request.user = {
+        id: user.id || session.username,
+        username: session.username,
+        role: user.role || "user"
+    };
+
+    next();
+}
+
+function userActionLimit(limit = 12) {
+    return (request, response, next) => {
+        const identity = request.user?.username ||
+            request.admin?.username ||
+            request.ip ||
+            request.socket.remoteAddress ||
+            "unknown";
+
+        const now = Date.now();
+        const key = String(identity);
+        let entry = actionRateLimits.get(key);
+
+        if (!entry || entry.resetAt <= now) {
+            entry = { count: 0, resetAt: now + 60000 };
+        }
+
+        if (entry.count >= limit) {
+            return response.status(429).json({
+                error: "Ka yi yawan amfani da wannan sabis. Jira minti ?aya ka sake gwadawa."
+            });
+        }
+
+        entry.count++;
+        actionRateLimits.set(key, entry);
+
+        if (actionRateLimits.size > 1000) {
+            for (const [storedKey, value] of actionRateLimits) {
+                if (value.resetAt <= now) actionRateLimits.delete(storedKey);
+            }
+        }
+
+        next();
+    };
 }
 
 function rateLimitLogin(request, response, next) {
@@ -154,6 +376,25 @@ function rateLimitLogin(request, response, next) {
     }
     entry.attempts += 1;
     rateLimits.set(key, entry);
+    next();
+}
+
+function rateLimitLegacyAccountAuth(request, response, next) {
+    const now = Date.now();
+    const address = request.ip || request.socket.remoteAddress || "unknown";
+    const key = `legacy-account:${address}`;
+    const entry = rateLimits.get(key) || { attempts: 0, resetAt: now + 15 * 60 * 1000 };
+    if (entry.resetAt <= now) {
+        entry.attempts = 0;
+        entry.resetAt = now + 15 * 60 * 1000;
+    }
+    if (entry.attempts >= 8) {
+        response.status(429).json({ error: "Too many sign-in attempts. Please wait before trying again." });
+        return;
+    }
+    entry.attempts += 1;
+    rateLimits.set(key, entry);
+    request.legacyAccountRateLimitKey = key;
     next();
 }
 
@@ -190,6 +431,20 @@ const movieUpload = multer({
     }
 });
 
+const bulkMovieUpload = multer({
+    storage: createStorage(() => movieUploads),
+    limits: {
+        fileSize: maxUploadBytes,
+        files: 100,
+        fields: 12,
+        fieldSize: 64 * 1024
+    },
+    fileFilter(request, file, callback) {
+        mediaFileFilter(videoExtensions, ["video/", "application/octet-stream"])(
+            request, file, callback
+        );
+    }
+});
 const sampleUpload = multer({
     storage: createStorage(() => sampleUploads),
     limits: { fileSize: 50 * 1024 * 1024, files: 1 },
@@ -365,6 +620,25 @@ function removeSample(filePath) {
     if (filePath) fs.rmSync(filePath, { force: true });
 }
 
+function safeRecognitionFailure(error) {
+    if (error?.name === "AbortError" || error?.code === "ABORT_ERR") {
+        return { status: 408, message: "Media processing was cancelled. Please try again." };
+    }
+    if (error?.code === "IMAGE_PIXEL_LIMIT") {
+        return { status: 413, message: "The image dimensions exceed the supported limit." };
+    }
+    if (error?.code === "INVALID_IMAGE") {
+        return { status: 400, message: "The uploaded file is not a valid supported image." };
+    }
+    if (error?.code === "MEDIA_PROBE_TIMEOUT" || error?.code === "MEDIA_PROCESS_TIMEOUT") {
+        return { status: 504, message: "Media validation took too long. Try a shorter or smaller sample." };
+    }
+    if (/^(?:FFmpeg|FFprobe|Chromaprint)/.test(String(error?.message || ""))) {
+        return { status: 503, message: "Media recognition tools are unavailable. Please try again later." };
+    }
+    return { status: 400, message: "The media could not be validated or processed." };
+}
+
 function addStudioIfMissing(name) {
     const normalized = name.trim();
     database.prepare(`
@@ -427,6 +701,7 @@ function registerMerlinEpisodeVideo(episodeNumber, filename, mimeType, updatedAt
 
 function createApp() {
     const app = express();
+    installShutdownRequestGate(app);
     configureProxyTrust(app);
     app.disable("x-powered-by");
     app.use((request, response, next) => {
@@ -469,17 +744,39 @@ function createApp() {
     });
     app.use(express.json({ limit: "1mb" }));
 
-    app.get("/api/health", (request, response) => {
-        response.json({ status: "ok", database: "sqlite", recognition: "requires-media-tools" });
+    let mediaToolsHealthCache = { checkedAt: 0, ready: false };
+
+    app.get("/api/health", async (request, response) => {
+        try {
+            if (Date.now() - mediaToolsHealthCache.checkedAt >= 30000) {
+                const tools = await checkMediaTools();
+                mediaToolsHealthCache = {
+                    checkedAt: Date.now(),
+                    ready: tools.length > 0 && tools.every((tool) => tool.available)
+                };
+            }
+
+            response.json({
+                status: "ok",
+                database: "sqlite",
+                recognition: mediaToolsHealthCache.ready ? "ready" : "requires-media-tools"
+            });
+        } catch {
+            response.json({
+                status: "ok",
+                database: "sqlite",
+                recognition: "check-failed"
+            });
+        }
     });
 
     app.get("/api/movies", (request, response) => {
         const query = typeof request.query.q === "string" ? request.query.q.trim().slice(0, 100) : "";
-        const rows = query
+        const searchCatalog = () => query
             ? movieQuery(`
                 SELECT m.*, (SELECT status FROM processing_jobs WHERE movie_id = m.id
                     ORDER BY created_at DESC LIMIT 1) AS processing_status
-                FROM movies m WHERE m.permission_confirmed = 1
+                FROM movies m WHERE m.permission_confirmed = 1 AND m.review_status = 'approved'
                     AND (m.title LIKE ? OR m.original_title LIKE ? OR m.hausa_title LIKE ? OR
                         m.studio LIKE ? OR m.language LIKE ? OR m.actors_json LIKE ?)
                 ORDER BY m.created_at DESC
@@ -487,17 +784,31 @@ function createApp() {
             : movieQuery(`
                 SELECT m.*, (SELECT status FROM processing_jobs WHERE movie_id = m.id
                     ORDER BY created_at DESC LIMIT 1) AS processing_status
-                FROM movies m WHERE m.permission_confirmed = 1
+                FROM movies m WHERE m.permission_confirmed = 1 AND m.review_status = 'approved'
                 ORDER BY m.created_at DESC
             `);
-        response.json({ movies: rows });
+        const user = query ? getSocialUserForRequest(request) : null;
+        if (user) {
+            const result = withDailyFilmSearch(database, user.id, searchCatalog);
+            if (!result.allowed) {
+                response.status(429).json({
+                    error: "You have reached your daily film search limit. Try again when your 24-hour window resets.",
+                    limitReached: true,
+                    dailyFilmSearch: { count: result.count, limit: result.limit, resetAt: result.resetAt }
+                });
+                return;
+            }
+            response.json({ movies: result.result, dailyFilmSearch: { count: result.count, limit: result.limit, resetAt: result.resetAt } });
+            return;
+        }
+        response.json({ movies: searchCatalog() });
     });
 
     app.get("/api/movies/:id", (request, response) => {
         const row = database.prepare(`
             SELECT m.*, (SELECT status FROM processing_jobs WHERE movie_id = m.id
                 ORDER BY created_at DESC LIMIT 1) AS processing_status
-            FROM movies m WHERE m.id = ? AND m.permission_confirmed = 1
+            FROM movies m WHERE m.id = ? AND m.permission_confirmed = 1 AND m.review_status = 'approved'
         `).get(request.params.id);
         if (!row) {
             response.status(404).json({ error: "Ba a sami fim ɗin ba." });
@@ -518,7 +829,7 @@ function createApp() {
     app.get("/api/movies/:id/video", async (request, response, next) => {
         const movie = database.prepare(`
             SELECT movie_path FROM movies
-            WHERE id = ? AND permission_confirmed = 1
+            WHERE id = ? AND permission_confirmed = 1 AND review_status = 'approved'
         `).get(request.params.id);
         if (!movie?.movie_path) {
             response.status(404).json({ error: "Ba a sami bidiyon fim ɗin ba." });
@@ -592,9 +903,185 @@ function createApp() {
     createSocialRoutes(app, {
         sameOrigin,
         requireAdmin,
-        storagePaths: { root, movieUploads, posterUploads, merlinUploads }
+        storagePaths: { root, movieUploads, posterUploads, merlinUploads, mohammadAiUploads }
+    });
+    directCalls.registerRoutes(app);
+
+    createMohammadAiRoutes(app, {
+        sameOrigin,
+        requireUser: requireSocialUser,
+        requireAdmin,
+        requireOwner,
+        userActionLimit,
+        mediaRateLimit: mohammadMediaRateLimit,
+        mediaProcessingLimit,
+        maxMediaUploadBytes: Math.min(maxUploadBytes, 150 * 1024 * 1024),
+        storagePaths: { root, mohammadAiUploads, merlinUploads, merlinMovieUploads }
+    });
+    createAiAdminRoutes(app, { database, sameOrigin, requireAdmin });
+    createCreditRoutes(app, { database, sameOrigin, requireAdmin, requirePermission, requireUser: requireSocialUser });
+    createCreditRoutes(app, { database, sameOrigin, requireAdmin, requirePermission, requireUser: requireSocialUser });
+    createActorAdminRoutes(app, { database, sameOrigin, requireAdmin });
+    createAdminOperationsRoutes(app, { database, sameOrigin, requireAdmin, checkMediaTools });
+
+    app.get("/api/admin/nexus/analysis", requireAdmin, requirePermission("media.read"), async (request, response) => {
+        const jobs = database.prepare(`SELECT j.id,j.movie_id AS movieId,m.title,j.status,j.stage,j.progress,
+            j.analysis_version AS analysisVersion,j.error,j.created_at AS createdAt,j.updated_at AS updatedAt,
+            (SELECT COUNT(*) FROM movie_scenes s WHERE s.analysis_job_id=j.id) AS sceneCount,
+            (SELECT COUNT(*) FROM movie_dialogue d WHERE d.analysis_job_id=j.id) AS dialogueCount,
+            (SELECT COUNT(*) FROM movie_scenes s WHERE s.analysis_job_id=j.id
+                AND json_extract(s.evidence_json,'$.sourceType')='ai-generated'
+                AND json_extract(s.evidence_json,'$.review.status') IS NULL) AS aiDescriptionsAwaitingReview,
+            (SELECT COUNT(*) FROM movie_scenes s WHERE s.analysis_job_id=j.id
+                AND json_extract(s.evidence_json,'$.sourceType')='ai-generated'
+                AND json_extract(s.evidence_json,'$.review.status')='verified') AS approvedDescriptions,
+            (SELECT COUNT(*) FROM movie_scenes s WHERE s.analysis_job_id=j.id
+                AND json_extract(s.evidence_json,'$.sourceType')='ai-generated'
+                AND json_extract(s.evidence_json,'$.review.status')='rejected') AS rejectedDescriptions
+            FROM film_analysis_jobs j JOIN movies m ON m.id=j.movie_id
+            WHERE j.analysis_version LIKE 'nexus-v%' ORDER BY j.created_at DESC LIMIT 100`).all();
+        const statusCounts = database.prepare(`SELECT
+            SUM(CASE WHEN status IN ('pending','queued') THEN 1 ELSE 0 END) AS awaitingProcessing,
+            SUM(CASE WHEN status='processing' AND lease_expires_at>? THEN 1 ELSE 0 END) AS processing,
+            SUM(CASE WHEN status='processing' AND (lease_expires_at IS NULL OR lease_expires_at<=?) THEN 1 ELSE 0 END) AS recoverable,
+            SUM(CASE WHEN status='completed' THEN 1 ELSE 0 END) AS completed,
+            SUM(CASE WHEN status='failed' THEN 1 ELSE 0 END) AS failed,
+            SUM(CASE WHEN status='cancelled' THEN 1 ELSE 0 END) AS cancelled
+            FROM film_analysis_jobs WHERE analysis_version LIKE 'nexus-v%'`).get(new Date().toISOString(), new Date().toISOString());
+        const aiReviewCounts = database.prepare(`SELECT
+            SUM(CASE WHEN json_extract(s.evidence_json,'$.review.status') IS NULL THEN 1 ELSE 0 END) AS awaitingReview,
+            SUM(CASE WHEN json_extract(s.evidence_json,'$.review.status')='verified' THEN 1 ELSE 0 END) AS approved,
+            SUM(CASE WHEN json_extract(s.evidence_json,'$.review.status')='rejected' THEN 1 ELSE 0 END) AS rejected
+            FROM movie_scenes s JOIN movies m ON m.id=s.movie_id
+            WHERE m.permission_confirmed=1 AND m.review_status='approved'
+                AND json_extract(s.evidence_json,'$.sourceType')='ai-generated'
+                AND json_extract(s.evidence_json,'$.analysisVersion') LIKE 'nexus-v%'`).get();
+        const dialogueRecords = database.prepare("SELECT COUNT(*) AS count FROM movie_dialogue").get().count;
+        const awaitingRows = database.prepare(`SELECT m.id FROM movies m WHERE m.permission_confirmed=1
+            AND m.review_status='approved' AND m.movie_path IS NOT NULL AND NOT EXISTS (
+                SELECT 1 FROM film_analysis_jobs j WHERE j.movie_id=m.id AND j.analysis_version LIKE 'nexus-v%')`)
+            .all();
+        let availableMoviesAwaitingAnalysis = 0;
+        for (const movie of awaitingRows) {
+            if ((await nexusAnalysisWorker.inspectMovie(movie.id)).eligible) availableMoviesAwaitingAnalysis++;
+        }
+        const stats = {
+            ...Object.fromEntries(Object.entries(statusCounts).map(([key, value]) => [key, value || 0])),
+            availableMoviesAwaitingAnalysis,
+            aiDescriptionsAwaitingReview: aiReviewCounts.awaitingReview || 0,
+            approvedDescriptions: aiReviewCounts.approved || 0,
+            rejectedDescriptions: aiReviewCounts.rejected || 0,
+            dialogueRecords
+        };
+        const pendingScenes = database.prepare(`SELECT s.id,s.movie_id AS movieId,m.title,s.scene_number AS sceneNumber,
+            s.start_seconds AS startSeconds,s.visual_description AS description
+            FROM movie_scenes s JOIN movies m ON m.id=s.movie_id WHERE m.permission_confirmed=1
+            AND m.review_status='approved' AND json_extract(s.evidence_json,'$.review.status') IS NULL
+            AND json_extract(s.evidence_json,'$.sourceType')='ai-generated'
+            AND s.visual_description<>'' ORDER BY s.created_at DESC LIMIT 100`).all();
+        const pendingStories = database.prepare(`SELECT st.id,st.movie_id AS movieId,m.title,st.story_summary AS summary
+            FROM movie_stories st JOIN movies m ON m.id=st.movie_id WHERE m.permission_confirmed=1
+            AND m.review_status='approved' AND st.story_status='NEEDS_REVIEW'
+            AND json_extract(st.evidence_json,'$.review.status') IS NULL ORDER BY st.created_at DESC LIMIT 50`).all();
+        response.json({ jobs, stats, pendingScenes, pendingStories });
+    });
+    app.post("/api/admin/nexus/analysis/:movieId/queue", sameOrigin, requireAdmin, requirePermission("media.manage"), (request, response) => {
+        const result = nexusAnalysisWorker.request(request.params.movieId, { reanalysis: request.body?.reanalysis === true });
+        response.status(result.queued ? 202 : result.reason === "already-exists" ? 200 : 409).json(result);
+    });
+    app.post("/api/admin/nexus/analysis/:jobId/cancel", sameOrigin, requireAdmin, requirePermission("media.manage"), (request, response) => {
+        const cancelled = nexusAnalysisWorker.cancel(request.params.jobId);
+        response.status(cancelled ? 200 : 409).json({ cancelled });
+    });
+    app.post("/api/admin/nexus/analysis/:jobId/retry", sameOrigin, requireAdmin, requirePermission("media.manage"), (request, response) => {
+        const job = database.prepare("SELECT movie_id AS movieId,status,analysis_version AS analysisVersion FROM film_analysis_jobs WHERE id=?").get(request.params.jobId);
+        if (!job || !["failed", "cancelled"].includes(job.status)) return response.status(409).json({ error: "Only failed or cancelled analysis can be retried." });
+        const result = nexusAnalysisWorker.request(job.movieId, { analysisVersion: job.analysisVersion });
+        response.status(result.queued ? 202 : 409).json(result);
+    });
+    app.post("/api/admin/nexus/analysis/scenes/:sceneId/review", sameOrigin, requireAdmin, requirePermission("media.manage"), (request, response) => {
+        const decision = request.body?.decision;
+        if (!["verified", "rejected"].includes(decision)) return response.status(400).json({ error: "Decision must be verified or rejected." });
+        database.exec("BEGIN IMMEDIATE");
+        try {
+            const scene = database.prepare(`SELECT s.id,s.evidence_json FROM movie_scenes s JOIN movies m ON m.id=s.movie_id
+                WHERE s.id=? AND m.permission_confirmed=1 AND m.review_status='approved'`).get(request.params.sceneId);
+            if (!scene) { database.exec("ROLLBACK"); return response.status(404).json({ error: "Eligible scene not found." }); }
+            let evidence = {}; try { evidence = JSON.parse(scene.evidence_json || "{}"); } catch {}
+            if (evidence.sourceType !== "ai-generated" || evidence.review?.status) {
+                database.exec("ROLLBACK"); return response.status(409).json({ error: "Only unreviewed AI descriptions can be moderated." });
+            }
+            const reviewedAt = new Date().toISOString();
+            evidence.review = { status: decision, reviewedAt, reviewedBy: request.admin.username };
+            evidence.verificationStatus = decision;
+            database.prepare("UPDATE movie_scenes SET evidence_json=? WHERE id=?").run(JSON.stringify(evidence), scene.id);
+            database.exec("COMMIT");
+            response.json({ reviewed: true, decision, reviewedAt });
+        } catch (error) { try { database.exec("ROLLBACK"); } catch {} throw error; }
+    });
+    app.post("/api/admin/nexus/analysis/stories/:storyId/review", sameOrigin, requireAdmin, requirePermission("media.manage"), (request, response) => {
+        const decision = request.body?.decision;
+        if (!["verified", "rejected"].includes(decision)) return response.status(400).json({ error: "Decision must be verified or rejected." });
+        database.exec("BEGIN IMMEDIATE");
+        try {
+            const story = database.prepare(`SELECT st.id,st.evidence_json FROM movie_stories st JOIN movies m ON m.id=st.movie_id
+                WHERE st.id=? AND m.permission_confirmed=1 AND m.review_status='approved'
+                AND st.story_status='NEEDS_REVIEW'`).get(request.params.storyId);
+            if (!story) { database.exec("ROLLBACK"); return response.status(404).json({ error: "Eligible story summary not found." }); }
+            let evidence = {}; try { evidence = JSON.parse(story.evidence_json || "{}"); } catch {}
+            if (evidence.review?.status) { database.exec("ROLLBACK"); return response.status(409).json({ error: "Story summary has already been reviewed." }); }
+            const reviewedAt = new Date().toISOString();
+            evidence.review = { status: decision, reviewedAt, reviewedBy: request.admin.username };
+            evidence.verificationStatus = decision;
+            database.prepare("UPDATE movie_stories SET evidence_json=?,story_status=?,updated_at=? WHERE id=?")
+                .run(JSON.stringify(evidence), decision === "verified" ? "VERIFIED_STORY" : "NEEDS_REVIEW", reviewedAt, story.id);
+            database.exec("COMMIT");
+            response.json({ reviewed: true, decision, reviewedAt });
+        } catch (error) { try { database.exec("ROLLBACK"); } catch {} throw error; }
     });
 
+    createHomepageSettingsRoutes(app, {
+        sameOrigin,
+        requireAdmin,
+        storageDirectory: path.join(__dirname, "data"),
+        assetsDirectory: path.join(root, "assets")
+    });
+    createAdminAccountRoutes(app, { database, sameOrigin, requireAdmin, requireOwner });
+    app.get("/api/admin/audit-logs", requireAdmin, requirePermission("audit.read"), (request, response) => {
+        const requestedLimit = Number.parseInt(request.query.limit, 10);
+        const limit = Number.isInteger(requestedLimit) ? Math.min(Math.max(requestedLimit, 1), 100) : 50;
+        const requestedBefore = Number.parseInt(request.query.before, 10);
+        const before = Number.isSafeInteger(requestedBefore) && requestedBefore > 0 ? requestedBefore : null;
+        const rows = before
+            ? database.prepare(`
+                SELECT id, actor_username AS actor, actor_role AS role, action,
+                    target_type AS targetType, target_id AS targetId, outcome,
+                    details_json AS detailsJson, created_at AS createdAt
+                FROM admin_audit_log WHERE id < ? ORDER BY id DESC LIMIT ?
+            `).all(before, limit)
+            : database.prepare(`
+                SELECT id, actor_username AS actor, actor_role AS role, action,
+                    target_type AS targetType, target_id AS targetId, outcome,
+                    details_json AS detailsJson, created_at AS createdAt
+                FROM admin_audit_log ORDER BY id DESC LIMIT ?
+            `).all(limit);
+        const entries = rows.map((row) => {
+            let details = {};
+            try { details = JSON.parse(row.detailsJson || "{}"); } catch {}
+            return {
+                id: row.id,
+                actor: row.actor,
+                role: row.role,
+                action: row.action,
+                targetType: row.targetType,
+                targetId: row.targetId,
+                outcome: row.outcome,
+                details,
+                createdAt: row.createdAt
+            };
+        });
+        response.set("Cache-Control", "no-store").json({ entries });
+    });
     app.post("/api/admin/login", sameOrigin, rateLimitLogin, (request, response) => {
         if (!adminReady()) {
             response.status(503).json({
@@ -604,8 +1091,18 @@ function createApp() {
         }
         const username = typeof request.body?.username === "string" ? request.body.username : "";
         const password = typeof request.body?.password === "string" ? request.body.password : "";
-        if (!safeEqualText(username, process.env.ADMIN_USERNAME) ||
-            !safeEqualText(password, process.env.ADMIN_PASSWORD)) {
+        const isOwner = safeEqualText(username, process.env.ADMIN_USERNAME) &&
+            safeEqualText(password, process.env.ADMIN_PASSWORD);
+        const account = isOwner ? null : loadAdminAccount(username);
+        const isManagedAdmin = Boolean(account && !account.is_suspended &&
+            verifyAdminPassword(password, account.password_salt, account.password_hash));
+        if (!isOwner && !isManagedAdmin) {
+            recordAdminAudit(database, {
+                actor: { username: "unknown", role: "system" },
+                action: "admin-login",
+                targetType: "session",
+                outcome: "failure"
+            });
             response.status(401).json({ error: "Sunan mai amfani ko kalmar sirri ba daidai ba ce." });
             return;
         }
@@ -613,7 +1110,16 @@ function createApp() {
         const rateLimitKey = request.ip || request.socket.remoteAddress || "unknown";
         rateLimits.delete(rateLimitKey);
         if (isCrossSiteAppRequest(request)) {
-            const session = nativeAdminSessions.issue(username);
+            const session = nativeAdminSessions.issue(username, isManagedAdmin
+                ? { accountId: account.id, sessionVersion: account.session_version }
+                : { role: "owner" });
+            recordAdminAudit(database, {
+                actor: { id: isManagedAdmin ? account.id : "configured-owner", username, role: isManagedAdmin ? "admin" : "owner" },
+                action: "admin-login",
+                targetType: "session",
+                outcome: "success",
+                details: { client: "native" }
+            });
             response.json({
                 authenticated: true,
                 accessToken: session.token,
@@ -621,12 +1127,95 @@ function createApp() {
             });
             return;
         }
-        setSessionCookie(response, createSessionToken(username), request);
+        if (isManagedAdmin) {
+            const sessionId = crypto.randomBytes(32).toString("base64url");
+            const expiresAt = Date.now() + 8 * 60 * 60 * 1000;
+            database.prepare(`
+                INSERT INTO admin_sessions (
+                    id, admin_id, token_hash, session_version, created_at, expires_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
+            `).run(
+                crypto.randomUUID(),
+                account.id,
+                adminSessionDigest(sessionId),
+                account.session_version,
+                new Date().toISOString(),
+                new Date(expiresAt).toISOString()
+            );
+            setSessionCookie(response, createSessionToken(username, {
+                sessionId,
+                sessionVersion: account.session_version,
+                expiresAt
+            }), request);
+        } else {
+            setSessionCookie(response, createSessionToken(username), request);
+        }
+        recordAdminAudit(database, {
+            actor: { id: isManagedAdmin ? account.id : "configured-owner", username, role: isManagedAdmin ? "admin" : "owner" },
+            action: "admin-login",
+            targetType: "session",
+            outcome: "success",
+            details: { client: "web" }
+        });
         response.json({ authenticated: true });
     });
 
     app.get("/api/admin/me", requireAdmin, (request, response) => {
-        response.json({ authenticated: true, username: request.admin.username });
+        response.set("Cache-Control", "no-store").json({
+            authenticated: true,
+            username: request.admin.username,
+            role: request.admin.role,
+            permissions: request.admin.permissions,
+            owner: request.admin.role === "owner"
+        });
+    });
+
+    app.get("/api/admin/overview", requireAdmin, async (request, response) => {
+        try {
+            if (Date.now() - mediaToolsHealthCache.checkedAt >= 30000) {
+                const tools = await checkMediaTools();
+                mediaToolsHealthCache = {
+                    checkedAt: Date.now(),
+                    ready: tools.length > 0 && tools.every((tool) => tool.available)
+                };
+            }
+            const databaseCheck = database.prepare("PRAGMA quick_check").get();
+            const jobRows = database.prepare(`
+                SELECT status, COUNT(*) AS count FROM processing_jobs GROUP BY status
+            `).all();
+            const jobsByStatus = Object.fromEntries(jobRows.map((row) => [row.status, row.count]));
+            const stats = {
+                users: database.prepare("SELECT COUNT(*) AS count FROM users").get().count,
+                suspendedUsers: database.prepare("SELECT COUNT(*) AS count FROM users WHERE is_suspended = 1").get().count,
+                admins: database.prepare("SELECT COUNT(*) AS count FROM admin_accounts WHERE is_suspended = 0").get().count,
+                movies: database.prepare("SELECT COUNT(*) AS count FROM movies").get().count,
+                studios: database.prepare("SELECT COUNT(*) AS count FROM studios").get().count,
+                merlinEpisodes: database.prepare("SELECT COUNT(*) AS count FROM merlin_episodes").get().count,
+                fingerprints: database.prepare("SELECT COUNT(*) AS count FROM fingerprints").get().count,
+                openReports: database.prepare("SELECT COUNT(*) AS count FROM reports WHERE status = 'open'").get().count,
+                jobsByStatus
+            };
+            const failedJobs = jobsByStatus.failed || 0;
+            const unconfirmedMovies = database.prepare(
+                "SELECT COUNT(*) AS count FROM movies WHERE permission_confirmed = 0"
+            ).get().count;
+            const alerts = [];
+            if (stats.openReports > 0) alerts.push({ type: "moderation", count: stats.openReports, message: "Community reports need review." });
+            if (failedJobs > 0) alerts.push({ type: "processing", count: failedJobs, message: "Media processing jobs have failed." });
+            if (unconfirmedMovies > 0) alerts.push({ type: "permissions", count: unconfirmedMovies, message: "Movies are awaiting usage-permission confirmation." });
+            response.set("Cache-Control", "no-store").json({
+                generatedAt: new Date().toISOString(),
+                health: {
+                    server: "healthy",
+                    database: databaseCheck?.quick_check === "ok" ? "healthy" : "attention",
+                    recognition: mediaToolsHealthCache.ready ? "ready" : "requires-media-tools"
+                },
+                stats,
+                alerts
+            });
+        } catch {
+            response.status(503).json({ error: "The Admin overview could not read the current application status." });
+        }
     });
 
     app.post("/api/admin/logout", sameOrigin, requireAdmin, (request, response) => {
@@ -634,8 +1223,14 @@ function createApp() {
         if (bearer) {
             nativeAdminSessions.revoke(bearer[1]);
         } else {
+            if (request.admin.sessionId && request.admin.role === "admin") {
+                database.prepare(`
+                    UPDATE admin_sessions SET revoked_at = ?
+                    WHERE token_hash = ? AND revoked_at IS NULL
+                `).run(new Date().toISOString(), adminSessionDigest(request.admin.sessionId));
+            }
             const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
-            response.setHeader("Set-Cookie", `hf_admin=; Path=/api/admin; HttpOnly; SameSite=Strict${secure}; Max-Age=0`);
+            response.setHeader("Set-Cookie", `hf_admin=; Path=/api; HttpOnly; SameSite=Strict${secure}; Max-Age=0`);
         }
         response.json({ authenticated: false });
     });
@@ -908,11 +1503,25 @@ function createApp() {
             response.status(404).json({ error: "Ba a sami fim ɗin ba." });
             return;
         }
-        const update = database.prepare(`
-            UPDATE movies SET permission_confirmed = 1, updated_at = ? WHERE id = ?
-        `).run(new Date().toISOString(), request.params.id);
-        if (!movie.permissionConfirmed) notifyStudioFollowers(movie.studio, movie.id, movie.title);
-        response.json({ permissionConfirmed: true });
+        const now = new Date().toISOString();
+        database.prepare(`
+            UPDATE movies
+            SET permission_confirmed = 1,
+                review_status = 'approved',
+                reviewed_by = ?,
+                reviewed_at = ?,
+                updated_at = ?
+            WHERE id = ?
+        `).run(request.admin.username, now, now, request.params.id);
+        if (!movie.permissionConfirmed) {
+            notifyStudioFollowers(movie.studio, movie.id, movie.title);
+        }
+        const job = database.prepare(`
+            SELECT id FROM processing_jobs
+            WHERE movie_id = ? AND status = 'waiting'
+        `).get(movie.id);
+        if (job) enqueueJob(job.id);
+        response.json({ permissionConfirmed: true, reviewStatus: "approved" });
     });
 
     app.post("/api/admin/merlin-movies", sameOrigin, requireAdmin,
@@ -1150,6 +1759,280 @@ function createApp() {
         response.status(202).json({ movieId, jobId, status: "waiting" });
     });
 
+    const bulkUploadPreflight = (request, response, next) => {
+            const batchLimit = 25 * 1024 * 1024 * 1024;
+            const reserveBytes = 5 * 1024 * 1024 * 1024;
+            const contentLength = Number(request.get("content-length"));
+            if (!Number.isSafeInteger(contentLength) || contentLength <= 0) {
+                response.status(411).json({
+                    error: "Server na bukatar sanin girman batch kafin upload."
+                });
+                return;
+            }
+            if (contentLength > batchLimit) {
+                response.status(413).json({
+                    error: "Batch ya wuce iyakar 25 GB."
+                });
+                return;
+            }
+            try {
+                const disk = fs.statfsSync(movieUploads);
+                const availableBytes = disk.bavail * disk.bsize;
+                if (availableBytes < contentLength + reserveBytes) {
+                    response.status(507).json({
+                        error: "Sararin disk bai isa ba. Ana bukatar a bar aƙalla 5 GB a drive."
+                    });
+                    return;
+                }
+            } catch (error) {
+                console.error("Bulk disk preflight failed.");
+                response.status(503).json({
+                    error: "An kasa tabbatar da sararin disk. Ba a fara upload ba."
+                });
+                return;
+            }
+            next();
+    };
+
+    function resolveUploaderStudio(request, response, next) {
+        const studioId = request.params.studioId;
+        const studio = database.prepare(
+            "SELECT id, name FROM studios WHERE id = ?"
+        ).get(studioId);
+
+        if (!studio) {
+            response.status(404).json({ error: "Ba a sami wannan studio ba." });
+            return;
+        }
+
+        const permission = database.prepare(`
+            SELECT 1 FROM user_studio_upload_permissions
+            WHERE user_id = ? AND studio_id = ?
+        `).get(request.user.id, studio.id);
+
+        if (!permission) {
+            response.status(403).json({
+                error: "Ba a ba ka izinin upload a wannan studio ba."
+            });
+            return;
+        }
+
+        request.uploaderStudioName = studio.name;
+        next();
+    }
+
+    async function handleBulkMovieUpload(request, response) {
+            const files = request.files || [];
+            const studio = request.uploaderStudioName ||
+                (typeof request.body.studio === "string"
+                    ? request.body.studio.trim()
+                    : "");
+            const language = typeof request.body.language === "string"
+                ? request.body.language.trim()
+                : "Hausa";
+            const country = typeof request.body.country === "string"
+                ? request.body.country.trim()
+                : "";
+            const year = request.body.year
+                ? Number(request.body.year)
+                : null;
+            const permissionConfirmed = request.body.permissionConfirmed === "true";
+            const results = [];
+            if (!files.length || files.length > 100 ||
+                !studio || studio.length > 200 ||
+                language.length > 100 ||
+                country.length > 100 ||
+                (year !== null &&
+                    (!Number.isInteger(year) || year < 1888 || year > 2100)) ||
+                !permissionConfirmed) {
+                removeUploadedFiles({ movies: files });
+                return response.status(400).json({
+                    error: "A buƙaci bidiyoyi, studio, da tabbatar da izinin sarrafa fina-finai."
+                });
+            }
+            const actors = typeof request.body.actors === "string"
+                ? request.body.actors.split(",")
+                    .map((item) => item.trim())
+                    .filter(Boolean)
+                    .slice(0, 100)
+                : [];
+            const categories = typeof request.body.categories === "string"
+                ? request.body.categories.split(",")
+                    .map((item) => item.trim())
+                    .filter(Boolean)
+                    .slice(0, 20)
+                : [];
+            const concurrency = 3;
+            let nextIndex = 0;
+            async function processFile(file) {
+                const originalName = path.basename(file.originalname || file.filename);
+                const title = path.basename(
+                    originalName,
+                    path.extname(originalName)
+                ).trim();
+                let posterPath = null;
+                let posterFilename = null;
+                let transactionStarted = false;
+                let committed = false;
+                try {
+                    if (!title || title.length > 200) {
+                        throw new Error("Sunan fim daga sunan fayil bai dace ba.");
+                    }
+                    const metadata = await probeMedia(file.path);
+                    posterFilename = `${crypto.randomUUID()}.jpg`;
+                    posterPath = path.join(posterUploads, posterFilename);
+                    await generateMoviePoster(
+                        file.path,
+                        posterPath,
+                        metadata.duration
+                    );
+                    const movieId = crypto.randomUUID();
+                    const jobId = crypto.randomUUID();
+                    const now = new Date().toISOString();
+                    database.exec("BEGIN IMMEDIATE");
+                    transactionStarted = true;
+                    const duplicate = database.prepare(`
+                        SELECT id FROM movies
+                        WHERE title = ? COLLATE NOCASE
+                            AND studio = ? COLLATE NOCASE
+                            AND year IS ?
+                        LIMIT 1
+                    `).get(title, studio, year);
+                    if (duplicate) {
+                        database.exec("ROLLBACK");
+                        transactionStarted = false;
+                        removeUploadedFiles({ movies: [file] });
+                        fs.rmSync(posterPath, { force: true });
+                        return {
+                            filename: originalName,
+                            title,
+                            status: "duplicate",
+                            error: "Wannan fim yana cikin wannan studio da wannan shekara."
+                        };
+                    }
+                    database.prepare(`
+                        INSERT INTO movies (
+                            id, title, original_title, hausa_title, language,
+                            actors_json, description, country, year, studio,
+                            categories_json, episodes_json, movie_path,
+                            poster_path, poster_filename, permission_confirmed,
+                            created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+                    `).run(
+                        movieId,
+                        title,
+                        title,
+                        "",
+                        language,
+                        JSON.stringify(actors),
+                        "",
+                        country,
+                        year,
+                        studio,
+                        JSON.stringify(categories),
+                        JSON.stringify([]),
+                        file.path,
+                        `/uploads/posters/${encodeURIComponent(posterFilename)}`,
+                        posterFilename,
+                        now,
+                        now
+                    );
+                    addStudioIfMissing(studio);
+                    database.prepare(`
+                        INSERT INTO processing_jobs (
+                            id, movie_id, status, created_at, updated_at
+                        ) VALUES (?, ?, 'waiting', ?, ?)
+                    `).run(jobId, movieId, now, now);
+                    database.exec("COMMIT");
+                    transactionStarted = false;
+                    committed = true;
+                    try {
+                        notifyStudioFollowers(studio, movieId, title);
+                    } catch (error) {
+                        console.error("Studio notification dispatch failed.");
+                    }
+                    try {
+                        enqueueJob(jobId);
+                    } catch (error) {
+                        console.error("Fingerprint job enqueue failed.");
+                    }
+                    return {
+                        filename: originalName,
+                        title,
+                        movieId,
+                        jobId,
+                        status: "waiting",
+                        poster: true
+                    };
+                } catch (error) {
+                    if (transactionStarted) {
+                        try {
+                            database.exec("ROLLBACK");
+                        } catch (rollbackError) {
+                            console.error("Bulk upload rollback failed.");
+                        }
+                    }
+                    if (!committed) {
+                        removeUploadedFiles({ movies: [file] });
+                        if (posterPath) {
+                            fs.rmSync(posterPath, { force: true });
+                        }
+                    }
+                    return {
+                        filename: originalName,
+                        title,
+                        status: "failed",
+                        error: error.message || "An samu matsala yayin sarrafa fim."
+                    };
+                }
+            }
+            const workers = Array.from(
+                { length: Math.min(concurrency, files.length) },
+                async () => {
+                    while (true) {
+                        const index = nextIndex++;
+                        if (index >= files.length) return;
+                        results[index] = await processFile(files[index]);
+                    }
+                }
+            );
+            await Promise.all(workers);
+            const successful = results.filter(
+                (item) => item.status === "waiting"
+            ).length;
+            const duplicates = results.filter(
+                (item) => item.status === "duplicate"
+            ).length;
+            const failed = results.filter(
+                (item) => item.status === "failed"
+            ).length;
+            response.status(202).json({
+                message: "An kammala karɓar batch upload.",
+                total: files.length,
+                successful,
+                duplicates,
+                failed,
+                results
+            });
+    }
+
+    app.post("/api/admin/movies/bulk", sameOrigin, requireAdmin,
+        bulkUploadPreflight,
+        bulkMovieUpload.array("movies", 100),
+        handleBulkMovieUpload
+    );
+
+    app.post(
+        "/api/social/uploader/studios/:studioId/movies/bulk",
+        sameOrigin,
+        requireSocialUser,
+        requireUploader,
+        resolveUploaderStudio,
+        bulkUploadPreflight,
+        bulkMovieUpload.array("movies", 100),
+        handleBulkMovieUpload
+    );
+
     app.get("/api/admin/jobs", requireAdmin, (request, response) => {
         const jobs = database.prepare(`
             SELECT j.*, m.title, m.hausa_title, m.poster_path, m.has_audio,
@@ -1229,57 +2112,74 @@ function createApp() {
         response.json({ status: "waiting" });
     });
 
-    app.post("/api/identify/image", sampleUpload.single("sample"), async (request, response) => {
+    app.post("/api/identify/image", identifyMediaRateLimit, mediaProcessingLimit,
+        sampleUpload.single("sample"), async (request, response) => {
         const file = request.file;
         if (!file) {
             response.status(400).json({ error: "Zaɓi hoton da za a kwatanta." });
             return;
         }
         try {
-            const hash = await createImageFingerprintFromFile(file.path);
+            const image = await probeImage(file.path, { signal: request.mediaSignal });
+            const expectedMime = {
+                ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
+                ".webp": "image/webp", ".bmp": "image/bmp"
+            }[path.extname(file.originalname).toLowerCase()];
+            if (image.mimeType !== expectedMime ||
+                (file.mimetype !== "application/octet-stream" && file.mimetype !== image.mimeType)) {
+                response.status(400).json({ error: "The image content does not match its file type." });
+                return;
+            }
+            const hash = await createImageFingerprintFromFile(file.path, { signal: request.mediaSignal });
             const candidate = imageMatch(hash);
             response.json(result(candidate, IMAGE_THRESHOLD));
         } catch (error) {
-            response.status(503).json({ error: error.message });
+            const failure = safeRecognitionFailure(error);
+            if (!response.headersSent && !response.destroyed) response.status(failure.status).json({ error: failure.message });
         } finally {
             removeSample(file.path);
         }
     });
 
-    app.post("/api/identify/audio", sampleUpload.single("sample"), async (request, response) => {
+    app.post("/api/identify/audio", identifyMediaRateLimit, mediaProcessingLimit,
+        sampleUpload.single("sample"), async (request, response) => {
         const file = request.file;
         if (!file) {
             response.status(400).json({ error: "Zaɓi samfurin sauti da za a kwatanta." });
             return;
         }
         try {
-            const media = await probeAudio(file.path);
-            if (media.duration > 120) {
+            const media = await probeAudio(file.path, { signal: request.mediaSignal, timeoutMs: 20000 });
+            try { validateSampleDuration(media); } catch {
                 response.status(400).json({ error: "Samfurin sauti ya fi minti biyu. Zaɓi ɗan gajeren ɓangare." });
                 return;
             }
-            const fingerprint = await require("../fingerprint/audio").createAudioFingerprint(file.path, 120);
+            const fingerprint = await require("../fingerprint/audio").createAudioFingerprint(
+                file.path, 120, { signal: request.mediaSignal }
+            );
             response.json(result(audioMatch(fingerprint.fingerprint), AUDIO_THRESHOLD));
         } catch (error) {
-            response.status(503).json({ error: error.message });
+            const failure = safeRecognitionFailure(error);
+            if (!response.headersSent && !response.destroyed) response.status(failure.status).json({ error: failure.message });
         } finally {
             removeSample(file.path);
         }
     });
 
-    app.post("/api/identify/video", sampleUpload.single("sample"), async (request, response) => {
+    app.post("/api/identify/video", identifyMediaRateLimit, mediaProcessingLimit,
+        sampleUpload.single("sample"), async (request, response) => {
         const file = request.file;
         if (!file) {
             response.status(400).json({ error: "Zaɓi ɗan gajeren bidiyo da za a kwatanta." });
             return;
         }
         try {
-            const media = await probeMedia(file.path);
-            if (media.duration > 120) {
+            const media = await probeMedia(file.path, { signal: request.mediaSignal, timeoutMs: 20000 });
+            try { validateSampleDuration(media); } catch {
                 response.status(400).json({ error: "Bidiyon nema ya fi minti biyu. Zaɓi ɗan gajeren ɓangare." });
                 return;
             }
-            const sample = await createSampleFingerprints(file.path, media);
+            const sample = await createSampleFingerprints(file.path, media, { signal: request.mediaSignal });
             const visual = visualVideoMatch(sample.visual);
             const audio = sample.audio ? audioMatch(sample.audio.fingerprint) : null;
             const candidate = combineVideoAndAudio(visual, audio);
@@ -1290,7 +2190,8 @@ function createApp() {
                     : VIDEO_THRESHOLD;
             response.json(result(candidate, threshold));
         } catch (error) {
-            response.status(503).json({ error: error.message });
+            const failure = safeRecognitionFailure(error);
+            if (!response.headersSent && !response.destroyed) response.status(failure.status).json({ error: failure.message });
         } finally {
             removeSample(file.path);
         }
@@ -1312,21 +2213,29 @@ function createApp() {
     app.get("/app.js", (request, response) => response.sendFile(path.join(root, "app.js")));
     app.get("/server-config.js", (request, response) => response.sendFile(path.join(root, "server-config.js")));
     app.get("/social.js", (request, response) => response.sendFile(path.join(root, "social.js")));
+    app.get("/call-client.js", (request, response) => {
+        response.type("application/javascript").sendFile(path.join(root, "call-client.js"));
+    });
+    app.get("/mohammad-visual-runtime.js", (request, response) => response.sendFile(path.join(root, "mohammad-visual-runtime.js")));
+    app.get("/homepage-runtime.js", (request, response) => response.sendFile(path.join(root, "homepage-runtime.js")));
+    app.get("/i18n.js", (request, response) => response.sendFile(path.join(root, "i18n.js")));
     app.get("/merlin-poster.html", (request, response) => response.sendFile(path.join(root, "merlin-poster.html")));
     app.get("/admin", (request, response) => response.sendFile(path.join(root, "admin", "admin.html")));
     app.use("/admin", express.static(path.join(root, "admin"), { index: false, dotfiles: "deny" }));
 
 // Account routes
-app.post("/api/account/register", async (request, response) => {
-  const { username, password } = request.body;
+app.post("/api/account/register", sameOrigin, async (request, response) => {
+  const username = typeof request.body?.username === "string" ? request.body.username : "";
+  const password = typeof request.body?.password === "string" ? request.body.password : "";
   if (!username || !password) {
     return response.status(400).json({ error: "Sanan username da kalaKE password ba" });
   }
   if (username.length < 3 || username.length > 50) {
     return response.status(400).json({ error: "Username sunan 3-50 harsuwa" });
   }
-  if (password.length < 6 || password.length > 128) {
-    return response.status(400).json({ error: "Password sunan 6-128 harsuwa" });
+  const passwordValidation = validatePasswordLength(password);
+  if (!passwordValidation.valid) {
+    return response.status(400).json({ error: passwordValidation.reason });
   }
 
   const users = loadUsers();
@@ -1344,17 +2253,18 @@ app.post("/api/account/register", async (request, response) => {
   };
   saveUsers(users);
 
-  const sessionId = createSession(username);
-  if (!sessionId) {
+  const session = createSession(username);
+  if (!session?.token) {
     return response.status(500).json({ error: "An samu gwada session" });
   }
 
-  setSessionCookie(response, sessionId, request);
-  response.json({ success: true, sessionId, role: "user" });
+  setUserSessionCookie(response, session.token, request);
+  response.json({ success: true, role: "user" });
 });
 
-app.post("/api/account/login", async (request, response) => {
-  const { username, password } = request.body;
+app.post("/api/account/login", sameOrigin, rateLimitLegacyAccountAuth, async (request, response) => {
+  const username = typeof request.body?.username === "string" ? request.body.username : "";
+  const password = typeof request.body?.password === "string" ? request.body.password : "";
   if (!username || !password) {
     return response.status(400).json({ error: "Sanan username da kalaKE password ba" });
   }
@@ -1368,36 +2278,48 @@ app.post("/api/account/login", async (request, response) => {
     return response.status(401).json({ error: "Kalmar sirri babu sami" });
   }
 
-  const sessionId = createSession(username);
-  if (!sessionId) {
+  const session = createSession(username);
+  if (!session?.token) {
     return response.status(500).json({ error: "An samu gwada session" });
   }
 
-  setSessionCookie(response, sessionId, request);
-  response.json({ success: true, sessionId, role: "user" });
+  setUserSessionCookie(response, session.token, request);
+  if (request.legacyAccountRateLimitKey) rateLimits.delete(request.legacyAccountRateLimitKey);
+  response.json({ success: true, role: "user" });
 });
 
-app.post("/api/account/logout", (request, response) => {
-  const token = request.cookies?.hf_admin;
+app.post("/api/account/logout", sameOrigin, (request, response) => {
+  const token = getRequestCookie(request, "hf_user");
   if (token) {
     invalidateSession(token);
   }
-  response.clearCookie("hf_admin");
+  response.clearCookie("hf_user", { path: "/api" });
   response.json({ success: true });
 });
 
 app.get("/api/account/me", (request, response) => {
-  const token = request.cookies?.hf_admin;
+  const token = getRequestCookie(request, "hf_user");
   if (!token) {
-    return response.status(401).json({ error: "Badu da kowa kowa" });
+    return response.status(401).json({ error: "Ba a shiga asusu ba." });
   }
 
   const session = getSession(token);
-  if (!session) {
-    return response.status(401).json({ error: "Sannan kowa kowa" });
+  if (!session || typeof session.username !== "string") {
+    return response.status(401).json({ error: "Session ya kare. Ka sake shiga." });
   }
 
-  response.json({ username: session.username, role: "user" });
+  const users = loadUsers();
+  const user = users[session.username];
+
+  if (!user) {
+    return response.status(401).json({ error: "Ba a sami asusun ba." });
+  }
+
+  response.json({
+    success: true,
+    username: session.username,
+    role: user.role || "user"
+  });
 });
 
 // Rate limit check endpoint
@@ -1413,6 +2335,7 @@ app.post("/api/account/rate-limit", (request, response) => {
     app.use("/uploads/posters", express.static(posterUploads, { index: false, dotfiles: "deny" }));
     app.use("/assets", express.static(path.join(root, "assets"), { index: false, dotfiles: "deny" }));
     app.use("/movie-images", express.static(path.join(root, "movie-images"), { index: false, dotfiles: "deny" }));
+    app.use("/cineora", express.static(path.join(root, "cineora-web"), { index: "index.html", dotfiles: "deny" }));
 
     app.use((request, response) => {
         response.status(404).json({ error: "Ba a sami hanyar da aka nema ba." });
@@ -1427,7 +2350,14 @@ app.post("/api/account/rate-limit", (request, response) => {
             return;
         }
         const status = Number.isInteger(error.status) ? error.status : 400;
-        if (status >= 500) console.error("Request failed:", error);
+        if (status >= 500) {
+            const requestId = crypto.randomUUID();
+            response.setHeader("X-Request-Id", requestId);
+            const code = /^[A-Z0-9_]{1,48}$/.test(String(error.code || ""))
+                ? error.code
+                : "UNEXPECTED_ERROR";
+            console.error("Request failed", { requestId, code, errorType: String(error.name || "Error").slice(0, 40) });
+        }
         response.status(status).json({
             error: status >= 500
                 ? "An samu kuskure a server yayin aiwatar da buƙata."
@@ -1440,12 +2370,20 @@ app.post("/api/account/rate-limit", (request, response) => {
 function startServer() {
     validateProductionAdminSecrets();
     const app = createApp();
+    const shutdownGraceMs = process.env.SHUTDOWN_GRACE_MS === undefined ? 25000 : Number(process.env.SHUTDOWN_GRACE_MS);
+    if (!Number.isSafeInteger(shutdownGraceMs) || shutdownGraceMs < 1000 || shutdownGraceMs > 120000) {
+        throw new RangeError("SHUTDOWN_GRACE_MS must be an integer between 1000 and 120000.");
+    }
     const port = Number(process.env.PORT || 3000);
     const host = process.env.HOST || "0.0.0.0";
     const server = app.listen(port, host, () => {
         console.log(`HAUSA FILM FINDER AI yana sauraro a http://${host}:${port}`);
         resumeInterruptedJobs();
+        void nexusAnalysisWorker.start().catch(() => console.error("NEXUS worker startup failed."));
     });
+    installGracefulShutdown({ server, app, workers: [nexusAnalysisWorker],
+        fingerprintWorker: { stopAcceptingJobs, waitForIdle: waitForFingerprintIdle }, database, graceMs: shutdownGraceMs });
+    directCalls.install(server);
     return server;
 }
 

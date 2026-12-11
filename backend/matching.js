@@ -20,7 +20,7 @@ function imageMatch(hash) {
             m.year, m.studio, m.categories_json, m.episodes_json, m.duration_seconds,
             m.poster_path, m.poster_filename, m.permission_confirmed
         FROM fingerprints f JOIN movies m ON m.id = f.movie_id
-        WHERE f.kind = 'image' AND m.permission_confirmed = 1
+        WHERE f.kind = 'image' AND m.permission_confirmed = 1 AND m.review_status = 'approved'
     `).all();
     const bestByMovie = new Map();
     for (const record of records) {
@@ -38,55 +38,160 @@ function imageMatch(hash) {
     return [...bestByMovie.values()].sort((a, b) => b.score - a.score)[0] || null;
 }
 
-function visualVideoMatch(frames) {
-    if (!Array.isArray(frames) || frames.length === 0) return null;
+const IMAGE_AMBIGUITY_THRESHOLD = 0.78;
+const IMAGE_AMBIGUITY_MARGIN = 0.04;
+function imageMatchDetails(hash) {
     const records = database.prepare(`
         SELECT f.movie_id, f.timestamp_seconds, f.hash,
             m.id, m.title, m.original_title, m.hausa_title, m.language, m.actors_json, m.description, m.country,
             m.year, m.studio, m.categories_json, m.episodes_json, m.duration_seconds,
             m.poster_path, m.poster_filename, m.permission_confirmed
         FROM fingerprints f JOIN movies m ON m.id = f.movie_id
-        WHERE f.kind = 'image' AND m.permission_confirmed = 1
+        WHERE f.kind = 'image' AND m.permission_confirmed = 1 AND m.review_status = 'approved'
     `).all();
-    const aggregates = new Map();
-    for (const frame of frames) {
-        const bestForFrame = new Map();
-        for (const record of records) {
-            const candidate = compareImageFingerprints(frame.hash, [record]);
-            const prior = bestForFrame.get(record.movie_id);
-            if (!prior || candidate.score > prior.score) {
-                bestForFrame.set(record.movie_id, {
+    const bestByMovie = new Map();
+    for (const record of records) {
+        const candidate = compareImageFingerprints(hash, [record]);
+        const prior = bestByMovie.get(record.movie_id);
+        if (!prior || candidate.score > prior.score) {
+            bestByMovie.set(record.movie_id, {
+                movie: movieForRecord(record),
+                score: candidate.score,
+                timestampSeconds: record.timestamp_seconds,
+                modality: "image"
+            });
+        }
+    }
+    const candidates = [...bestByMovie.values()]
+        .sort((a, b) => b.score - a.score);
+    const best = candidates[0] || null;
+    const second = candidates[1] || null;
+    const shared = Boolean(
+        best &&
+        second &&
+        best.score >= IMAGE_AMBIGUITY_THRESHOLD &&
+        second.score >= IMAGE_AMBIGUITY_THRESHOLD &&
+        best.score - second.score <= IMAGE_AMBIGUITY_MARGIN
+    );
+    return {
+        candidate: shared ? null : best,
+        shared,
+        candidates: candidates.slice(0, 5)
+    };
+}function visualVideoMatch(frames) {
+    if (!Array.isArray(frames) || frames.length < 2) return null;
+    const validFrames = frames
+        .filter((frame) =>
+            frame &&
+            Number.isFinite(frame.offsetSeconds) &&
+            frame.offsetSeconds >= 0 &&
+            typeof frame.hash === "string"
+        )
+        .sort((a, b) => a.offsetSeconds - b.offsetSeconds);
+    if (validFrames.length < 2) return null;
+    const records = database.prepare(`
+        SELECT f.movie_id, f.timestamp_seconds, f.hash,
+            m.id, m.title, m.original_title, m.hausa_title, m.language, m.actors_json, m.description, m.country,
+            m.year, m.studio, m.categories_json, m.episodes_json, m.duration_seconds,
+            m.poster_path, m.poster_filename, m.permission_confirmed
+        FROM fingerprints f JOIN movies m ON m.id = f.movie_id
+        WHERE f.kind = 'image' AND m.permission_confirmed = 1 AND m.review_status = 'approved'
+    `).all();
+    if (!records.length) return null;
+    const ALIGNMENT_TOLERANCE_SECONDS = 35;
+    const MIN_FRAME_SCORE = VIDEO_THRESHOLD;
+    const recordsByMovie = new Map();
+    for (const record of records) {
+        if (!Number.isFinite(record.timestamp_seconds)) continue;
+        const list = recordsByMovie.get(record.movie_id) || [];
+        list.push(record);
+        recordsByMovie.set(record.movie_id, list);
+    }
+    const candidates = [];
+    for (const [movieId, movieRecords] of recordsByMovie) {
+        const matches = [];
+        for (let frameIndex = 0; frameIndex < validFrames.length; frameIndex += 1) {
+            const frame = validFrames[frameIndex];
+            for (const record of movieRecords) {
+                const candidate = compareImageFingerprints(frame.hash, [record]);
+                if (candidate.score < MIN_FRAME_SCORE) continue;
+                matches.push({
+                    frameIndex,
+                    queryOffset: frame.offsetSeconds,
+                    movieTimestamp: record.timestamp_seconds,
+                    alignment: record.timestamp_seconds - frame.offsetSeconds,
                     score: candidate.score,
-                    timestampSeconds: record.timestamp_seconds,
+                    record,
                     movie: movieForRecord(record)
                 });
             }
         }
-        for (const [movieId, candidate] of bestForFrame) {
-            const existing = aggregates.get(movieId) || {
-                movie: candidate.movie,
-                total: 0,
-                count: 0,
-                timestampSeconds: candidate.timestampSeconds
-            };
-            existing.total += candidate.score;
-            existing.count += 1;
-            if (candidate.score > (existing.bestScore || 0)) {
-                existing.bestScore = candidate.score;
-                existing.timestampSeconds = candidate.timestampSeconds;
+        if (!matches.length) continue;
+        // Each possible alignment is used as a seed.
+        for (const seed of matches) {
+            const selectedByFrame = new Map();
+            for (const match of matches) {
+                if (
+                    Math.abs(match.alignment - seed.alignment) >
+                    ALIGNMENT_TOLERANCE_SECONDS
+                ) {
+                    continue;
+                }
+                const prior = selectedByFrame.get(match.frameIndex);
+                if (
+                    !prior ||
+                    match.score > prior.score ||
+                    (
+                        match.score === prior.score &&
+                        Math.abs(match.alignment - seed.alignment) <
+                        Math.abs(prior.alignment - seed.alignment)
+                    )
+                ) {
+                    selectedByFrame.set(match.frameIndex, match);
+                }
             }
-            aggregates.set(movieId, existing);
+            const selected = [...selectedByFrame.values()]
+                .sort((a, b) => a.queryOffset - b.queryOffset);
+            if (selected.length < 2) continue;
+            // A stored frame cannot support multiple query frames.
+            const uniqueRecords = new Set(selected.map((item) => item.record));
+            if (uniqueRecords.size !== selected.length) continue;
+            const alignments = selected
+                .map((item) => item.alignment)
+                .sort((a, b) => a - b);
+            const middle = Math.floor(alignments.length / 2);
+            const alignedStart = alignments.length % 2
+                ? alignments[middle]
+                : (alignments[middle - 1] + alignments[middle]) / 2;
+            const averageScore = selected.reduce(
+                (total, item) => total + item.score,
+                0
+            ) / selected.length;
+            const requiredSupport = Math.max(
+                2,
+                Math.ceil(validFrames.length * 0.4)
+            );
+            const supportFactor = Math.min(
+                1,
+                selected.length / requiredSupport
+            );
+            const score = averageScore * supportFactor;
+            candidates.push({
+                movie: selected[0].movie,
+                score,
+                timestampSeconds: Math.max(0, alignedStart),
+                modality: "video",
+                matchedFrames: selected.length
+            });
         }
     }
-    return [...aggregates.values()]
-        .map((candidate) => ({
-            ...candidate,
-            score: candidate.total / (candidate.count || 1),
-            modality: "video"
-        }))
-        .sort((a, b) => b.score - a.score)[0] || null;
+    // Prefer stronger evidence, then more independent matching frames.
+    candidates.sort((a, b) =>
+        b.score - a.score ||
+        b.matchedFrames - a.matchedFrames
+    );
+    return candidates[0] || null;
 }
-
 function audioMatch(rawFingerprint) {
     const records = database.prepare(`
         SELECT f.movie_id, f.timestamp_seconds, f.hash,
@@ -94,7 +199,7 @@ function audioMatch(rawFingerprint) {
             m.year, m.studio, m.categories_json, m.episodes_json, m.duration_seconds,
             m.poster_path, m.poster_filename, m.permission_confirmed
         FROM fingerprints f JOIN movies m ON m.id = f.movie_id
-        WHERE f.kind = 'audio' AND m.permission_confirmed = 1
+        WHERE f.kind = 'audio' AND m.permission_confirmed = 1 AND m.review_status = 'approved'
     `).all();
     const bestByMovie = new Map();
     for (const record of records) {
@@ -162,6 +267,7 @@ function result(candidate, threshold) {
 
 module.exports = {
     imageMatch,
+    imageMatchDetails,
     visualVideoMatch,
     audioMatch,
     combineVideoAndAudio,

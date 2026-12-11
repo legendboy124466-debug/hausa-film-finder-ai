@@ -3,6 +3,9 @@ const fs = require("node:fs");
 const path = require("node:path");
 const multer = require("multer");
 const { database, resolveMoviePosterUrl } = require("./database");
+const { validatePasswordLength } = require("./users");
+const { grantSignupCreditsInTransaction } = require("./user-credits");
+const { validatePhoneNumber, normalizePhoneNumber } = require("./phone-number");
 
 function moviePosterUrl(movieId, fallback = null) {
     if (!movieId) return fallback;
@@ -12,7 +15,6 @@ function moviePosterUrl(movieId, fallback = null) {
     `).get(movieId);
     return movie ? resolveMoviePosterUrl(movie) : fallback;
 }
-const { createMohammadAiRoutes } = require("./mohammad-ai");
 const { isCrossSiteAppRequest } = require("./app-origins");
 
 const root = path.resolve(__dirname, "..");
@@ -34,37 +36,19 @@ const mediaTypes = new Map([
     ["audio/mp4", ".m4a"],
     ["application/pdf", ".pdf"]
 ]);
-const reactions = new Set(["ðŸ‘", "â¤ï¸", "ðŸ˜‚", "ðŸ˜®", "ðŸ˜¢", "ðŸŽ¬"]);
+const postMediaTypes = new Map([
+    ["image/jpeg", ".jpg"], ["image/png", ".png"], ["image/webp", ".webp"],
+    ["audio/webm", ".webm"], ["audio/ogg", ".ogg"], ["audio/mpeg", ".mp3"],
+    ["audio/wav", ".wav"], ["audio/mp4", ".m4a"], ["application/pdf", ".pdf"],
+    ["video/mp4", ".mp4"], ["video/webm", ".webm"], ["video/quicktime", ".mov"]
+]);
+const reactions = new Set(["Ã°Å¸â€˜Â", "Ã¢ÂÂ¤Ã¯Â¸Â", "Ã°Å¸Ëœâ€š", "Ã°Å¸ËœÂ®", "Ã°Å¸ËœÂ¢", "Ã°Å¸Å½Â¬"]);
 
 class HttpError extends Error {
     constructor(status, message) {
         super(message);
         this.status = status;
     }
-}
-
-function validatePhoneNumber(phone) {
-    if (typeof phone !== "string") return false;
-    const cleaned = phone.replace(/[\s\-\(\)]/g, "");
-    // Nigerian numbers: +234XXXXXXXXXX, 234XXXXXXXXXX, 0XXXXXXXXXX (10-11 digits after country code)
-    // Also accept international format
-    return /^(\+?234|0)[789]\d{9}$/.test(cleaned);
-}
-
-function normalizePhoneNumber(phone) {
-    if (typeof phone !== "string") return "";
-    const cleaned = phone.replace(/[\s\-\(\)]/g, "");
-    // Convert to +234 format
-    if (cleaned.startsWith("0")) {
-        return "+234" + cleaned.slice(1);
-    }
-    if (cleaned.startsWith("234")) {
-        return "+" + cleaned;
-    }
-    if (cleaned.startsWith("+234")) {
-        return cleaned;
-    }
-    return cleaned;
 }
 
 function socialSessionReady() {
@@ -108,13 +92,28 @@ function signSession(user) {
     if (!secret || secret.length < 32) {
         throw problem(503, "Dole a saita SESSION_SECRET mai tsawo kafin a kunna asusun masu amfani.");
     }
+    const sessionId = crypto.randomUUID();
+    const expiresAt = Date.now() + sessionLifetime;
     const payload = Buffer.from(JSON.stringify({
         id: user.id,
         version: user.session_version,
-        expiresAt: Date.now() + sessionLifetime
+        sessionId,
+        expiresAt
     })).toString("base64url");
     const signature = crypto.createHmac("sha256", secret).update(payload).digest("base64url");
-    return `${payload}.${signature}`;
+    const token = `${payload}.${signature}`;
+    const now = new Date().toISOString();
+    database.prepare("DELETE FROM user_sessions WHERE expires_at <= ?").run(now);
+    database.prepare(`
+        INSERT INTO user_sessions
+            (session_id, token_hash, user_id, session_version, created_at, expires_at)
+        VALUES (?, ?, ?, ?, ?, ?)
+    `).run(sessionId, sessionTokenHash(token), user.id, user.session_version, now, new Date(expiresAt).toISOString());
+    return token;
+}
+
+function sessionTokenHash(token) {
+    return crypto.createHash("sha256").update(token).digest("hex");
 }
 
 function verifySession(token) {
@@ -130,6 +129,7 @@ function verifySession(token) {
     try {
         const session = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
         if (typeof session.id !== "string" || !Number.isInteger(session.version) ||
+            (session.sessionId !== undefined && typeof session.sessionId !== "string") ||
             !Number.isFinite(session.expiresAt) || session.expiresAt <= Date.now()) return null;
         return session;
     } catch {
@@ -158,10 +158,24 @@ function clearUserCookie(response, request) {
 }
 
 function loadSessionUser(request) {
-    const session = verifySession(parseCookie(request, cookieName));
+    const token = parseCookie(request, cookieName);
+    const session = verifySession(token);
     if (!session) return null;
+    const tokenHash = sessionTokenHash(token);
+    if (session.sessionId) {
+        const activeSession = database.prepare(`
+            SELECT 1 FROM user_sessions
+            WHERE session_id = ? AND token_hash = ? AND user_id = ?
+                AND session_version = ? AND revoked_at IS NULL AND expires_at > ?
+        `).get(session.sessionId, tokenHash, session.id, session.version, new Date().toISOString());
+        if (!activeSession) return null;
+    } else if (database.prepare(`
+        SELECT 1 FROM user_sessions WHERE token_hash = ? AND revoked_at IS NOT NULL
+    `).get(tokenHash)) {
+        return null;
+    }
     const user = database.prepare(`
-        SELECT u.id, u.username, u.role, u.is_suspended, u.can_create_groups,
+        SELECT u.id, u.username, CASE WHEN u.is_uploader = 1 THEN 'uploader' ELSE u.role END AS role, u.is_suspended, u.can_create_groups,
             u.session_version, p.full_name, p.photo_media_id, p.bio, p.is_private,
             p.message_policy
         FROM users u JOIN profiles p ON p.user_id = u.id
@@ -193,7 +207,7 @@ function userActionLimit(maximum = 30) {
         entry.count += 1;
         actionAttempts.set(key, entry);
         if (entry.count > maximum) {
-            response.status(429).json({ error: "An yi yawan buÆ™atu. Jira na É—an lokaci kafin sake gwadawa." });
+            response.status(429).json({ error: "An yi yawan buÃ†â„¢atu. Jira na Ã‰â€”an lokaci kafin sake gwadawa." });
             return;
         }
         next();
@@ -201,21 +215,35 @@ function userActionLimit(maximum = 30) {
 }
 
 function authRateLimit(request, response, next) {
-    const key = request.ip || request.socket.remoteAddress || "unknown";
-    console.log("[AUTH RATE LIMIT] Key:", key, "Count:", authAttempts.get(key)?.count || 0);
+    const ip = request.ip || request.socket.remoteAddress || "unknown";
+    const key = `${ip}:${request.path}`;
     const time = Date.now();
+    for (const [storedKey, entry] of authAttempts) {
+        if (entry.resetAt <= time) authAttempts.delete(storedKey);
+    }
     let entry = authAttempts.get(key);
-    if (!entry || entry.resetAt <= time) entry = { count: 0, resetAt: time + 15 * 60_000 };
-    entry.count += 1;
-    authAttempts.set(key, entry);
-    if (entry.count > 10) {
-        response.status(429).json({ error: "An yi yawan Æ™oÆ™arin shiga. Jira kafin sake gwadawa." });
+    if (!entry || entry.resetAt <= time) {
+        entry = { count: 0, resetAt: time + 15 * 60_000 };
+    }
+    if (entry.count >= 10) {
+        response.status(429).json({
+            error: "Too many unsuccessful sign-in attempts. Please wait 15 minutes before trying again."
+        });
         return;
     }
+    request.authRateLimitKey = key;
+    response.once("finish", () => {
+        if (response.statusCode === 401) {
+            const current = authAttempts.get(key) || entry;
+            current.count += 1;
+            authAttempts.set(key, current);
+        }
+    });
     next();
 }
 
-function attachMediaUpload(imageOnly = false) {
+function attachMediaUpload(imageOnly = false, postMedia = false) {
+    const allowedTypes = postMedia ? postMediaTypes : mediaTypes;
     return multer({
         storage: multer.diskStorage({
             destination(request, file, callback) {
@@ -223,14 +251,14 @@ function attachMediaUpload(imageOnly = false) {
             },
             filename(request, file, callback) {
                 const mime = file.mimetype.split(";")[0].toLowerCase();
-                callback(null, `${crypto.randomUUID()}${mediaTypes.get(mime) || ".bin"}`);
+                callback(null, `${crypto.randomUUID()}${allowedTypes.get(mime) || ".bin"}`);
             }
         }),
-        limits: { fileSize: 10 * 1024 * 1024, files: 1, fields: 10, fieldSize: 64 * 1024 },
+        limits: { fileSize: postMedia ? 150 * 1024 * 1024 : 10 * 1024 * 1024, files: 1, fields: 10, fieldSize: 64 * 1024 },
         fileFilter(request, file, callback) {
             const mime = file.mimetype.split(";")[0].toLowerCase();
-            if (!mediaTypes.has(mime) || (imageOnly && !mime.startsWith("image/"))) {
-                callback(problem(400, "Nau'in hoton ko fayil É—in ba a amince da shi ba."));
+            if (!allowedTypes.has(mime) || (imageOnly && !mime.startsWith("image/"))) {
+                callback(problem(400, "Nau'in hoton ko fayil Ã‰â€”in ba a amince da shi ba."));
                 return;
             }
             callback(null, true);
@@ -240,6 +268,29 @@ function attachMediaUpload(imageOnly = false) {
 
 const socialUpload = attachMediaUpload();
 const profileUpload = attachMediaUpload(true);
+const postUpload = attachMediaUpload(false, true);
+
+function validatePostUpload(file) {
+    if (!file) return;
+    const mime = file.mimetype.split(";")[0].toLowerCase();
+    if (mime.startsWith("audio/") || mime === "application/pdf") return;
+    const descriptor = Buffer.alloc(16);
+    let fd;
+    try {
+        fd = fs.openSync(file.path, "r");
+        const bytesRead = fs.readSync(fd, descriptor, 0, descriptor.length, 0);
+        const header = descriptor.subarray(0, bytesRead);
+        const valid = mime === "image/jpeg" ? header.length >= 3 && header[0] === 0xff && header[1] === 0xd8 && header[2] === 0xff
+            : mime === "image/png" ? header.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+                : mime === "image/webp" ? header.toString("ascii", 0, 4) === "RIFF" && header.toString("ascii", 8, 12) === "WEBP"
+                    : mime === "video/mp4" || mime === "video/quicktime" ? header.toString("ascii", 4, 8) === "ftyp"
+                        : mime === "video/webm" ? header.subarray(0, 4).equals(Buffer.from([0x1a, 0x45, 0xdf, 0xa3]))
+                            : false;
+        if (!valid) throw problem(400, "The uploaded photo or video file is not valid.");
+    } finally {
+        if (fd !== undefined) fs.closeSync(fd);
+    }
+}
 
 function saveMedia(file, ownerId, purpose, resourceId = null) {
     if (!file) return null;
@@ -282,7 +333,7 @@ function cleanupSocialUpload(request) {
 
 function userSummary(userId, viewerId = null) {
     const user = database.prepare(`
-        SELECT u.id, u.username, u.phone_number, u.role, p.full_name AS fullName, p.bio,
+        SELECT u.id, u.username, CASE WHEN u.is_uploader = 1 THEN 'uploader' ELSE u.role END AS role, p.full_name AS fullName, p.bio,
             p.is_private AS isPrivate, p.photo_media_id AS photoMediaId,
             (SELECT COUNT(*) FROM follows f WHERE f.following_id = u.id) AS followersCount,
             (SELECT COUNT(*) FROM follows f WHERE f.follower_id = u.id) AS followingCount,
@@ -353,7 +404,7 @@ function validateMovie(movieId) {
         SELECT id, title, poster_path, studio FROM movies
         WHERE id = ? AND permission_confirmed = 1
     `).get(movieId);
-    if (!movie) throw problem(400, "ZaÉ“aÉ“É“en fim bai samu amincewar gudanarwa ba.");
+    if (!movie) throw problem(400, "ZaÃ‰â€œaÃ‰â€œÃ‰â€œen fim bai samu amincewar gudanarwa ba.");
     return movie;
 }
 
@@ -367,7 +418,7 @@ function validateAuthorizedLink(value) {
         throw problem(400, "Hanyar fim ba ingantacciyar URL ba ce.");
     }
     if (candidate.protocol !== "https:" || candidate.username || candidate.password) {
-        throw problem(400, "Ana karÉ“ar hanyoyin HTTPS da aka amince da su kawai.");
+        throw problem(400, "Ana karÃ‰â€œar hanyoyin HTTPS da aka amince da su kawai.");
     }
     const studios = database.prepare(`
         SELECT authorized_links_json FROM studios WHERE permission_status = 'verified'
@@ -448,6 +499,7 @@ function postSummary(row, viewerId) {
             id: row.authorId,
             username: row.username,
             fullName: row.fullName,
+            isFollowing: Boolean(row.authorIsFollowing),
             photoUrl: row.photoMediaId ? `/api/social/media/${encodeURIComponent(row.photoMediaId)}` : null
         },
         attachmentUrl: row.attachmentMediaId
@@ -456,6 +508,9 @@ function postSummary(row, viewerId) {
         attachmentMimeType: row.attachmentMimeType || null,
         likesCount: row.likesCount || 0,
         commentsCount: row.commentsCount || 0,
+        organicViews: row.organicViews || 0,
+        adminBoostViews: row.adminBoostViews || 0,
+        displayedViews: (row.organicViews || 0) + (row.adminBoostViews || 0),
         likedByMe: Boolean(row.likedByMe)
     };
 }
@@ -465,6 +520,20 @@ function canAccessConversation(conversationId, userId) {
         SELECT c.* FROM conversations c
         WHERE c.id = ? AND (c.participant_a = ? OR c.participant_b = ?)
     `).get(conversationId, userId, userId);
+}
+
+function authorizeDirectCall(conversationId, userId) {
+    const conversation = canAccessConversation(conversationId, userId);
+    if (!conversation || conversation.request_status !== "accepted" ||
+        isBlocked(conversation.participant_a, conversation.participant_b)) return null;
+    const peerId = conversation.participant_a === userId
+        ? conversation.participant_b : conversation.participant_a;
+    const peer = database.prepare(`
+        SELECT u.id, u.username, p.full_name AS fullName, p.photo_media_id AS photoMediaId
+        FROM users u JOIN profiles p ON p.user_id = u.id
+        WHERE u.id = ? AND u.is_suspended = 0
+    `).get(peerId);
+    return peer ? { conversation, peer } : null;
 }
 
 function canAccessGroup(groupId, userId) {
@@ -508,21 +577,15 @@ function createSocialRoutes(app, options) {
     const sameOrigin = options.sameOrigin;
     const requireAdmin = options.requireAdmin;
     const write = [sameOrigin, requireUser];
+    const postViewStarts = new Map();
 
-    createMohammadAiRoutes(app, {
-        sameOrigin,
-        requireUser,
-        requireAdmin,
-        userActionLimit,
-        storagePaths: options.storagePaths
-    });
 
     app.get("/api/social/me", (request, response) => {
         const user = loadSessionUser(request);
         response.json({ user: user ? userSummary(user.id, user.id) : null });
     });
 
-    app.post("/api/social/register", sameOrigin, async (request, response) => {
+    app.post("/api/social/register", sameOrigin, authRateLimit, async (request, response) => {
         socialSessionReady();
         const phoneNumber = normalizePhoneNumber(request.body?.phoneNumber);
         const fullName = boundedText(request.body?.fullName, 100, "Cikakken suna", true);
@@ -535,9 +598,8 @@ function createSocialRoutes(app, options) {
         if (password !== confirmPassword) {
             throw problem(400, "Kalmar sirri da tabbatarwa ba su dace ba.");
         }
-        if (password.length < 6 || password.length > 256) {
-            throw problem(400, "Kalmar sirri ta kasance tsakanin haruffa 12 zuwa 256.");
-        }
+        const passwordValidation = validatePasswordLength(password);
+        if (!passwordValidation.valid) throw problem(400, passwordValidation.reason);
 
         // Generate a username from phone number (last 9 digits) for backward compatibility
         const username = "user_" + phoneNumber.replace(/\D/g, "").slice(-9);
@@ -560,14 +622,20 @@ function createSocialRoutes(app, options) {
             database.prepare(`
                 INSERT INTO profiles (user_id, full_name, updated_at) VALUES (?, ?, ?)
             `).run(userId, fullName, timestamp);
+            grantSignupCreditsInTransaction(database, {
+                userId, phoneNumber, now: timestamp, secret: process.env.SESSION_SECRET
+            });
             database.exec("COMMIT");
         } catch (error) {
             database.exec("ROLLBACK");
+            if (String(error.message).includes("credit_signup_claims.phone_hash")) {
+                throw problem(409, "This phone number has already claimed the one-time signup credit bonus.");
+            }
             if (String(error.message).includes("UNIQUE")) {
                 if (String(error.message).includes("phone_number")) {
-                    throw problem(409, "Wannan lambar waya an riga an É—auke shi.");
+                    throw problem(409, "Wannan lambar waya an riga an ├ëΓÇöauke shi.");
                 }
-                throw problem(409, "Wannan sunan mai amfani an riga an É—auke shi.");
+                throw problem(409, "Wannan sunan mai amfani an riga an ├ëΓÇöauke shi.");
             }
             throw error;
         }
@@ -576,60 +644,63 @@ function createSocialRoutes(app, options) {
         response.status(201).json({ user: userSummary(userId, userId) });
     });
 
-    app.post("/api/social/login", sameOrigin, async (request, response) => {
-        socialSessionReady();
-        const phoneNumber = normalizePhoneNumber(request.body?.phoneNumber);
-        const password = typeof request.body?.password === "string" ? request.body.password : "";
-
-        if (!validatePhoneNumber(phoneNumber)) {
-            throw problem(400, "Lambar waya ba daidai ba. Shigar da lambar waya da ya dace.");
-        }
-
-        const user = database.prepare(`
+    app.post("/api/social/login", sameOrigin, authRateLimit, async (request, response) => {
+    socialSessionReady();
+    const identifier = typeof request.body?.phoneNumber === "string"
+        ? request.body.phoneNumber.trim()
+        : "";
+    const phoneNumber = normalizePhoneNumber(identifier);
+    const password = typeof request.body?.password === "string"
+        ? request.body.password
+        : "";
+    let user = null;
+    if (validatePhoneNumber(phoneNumber)) {
+        user = database.prepare(`
             SELECT * FROM users WHERE phone_number = ? COLLATE NOCASE
         `).get(phoneNumber);
-
-        // Fallback for existing users without phone_number - allow username login
-        if (!user) {
-            const username = boundedText(request.body?.phoneNumber, 30, "Sunan mai amfani", true);
-            const fallbackUser = database.prepare(`
-                SELECT * FROM users WHERE username = ? COLLATE NOCASE
-            `).get(username);
-            if (fallbackUser && !fallbackUser.is_suspended) {
-                const hash = await new Promise((resolve, reject) => {
-                    crypto.scrypt(password, Buffer.from(fallbackUser.password_salt, "hex"), 64, (error, result) => {
-                        if (error) reject(error);
-                        else resolve(result);
-                    });
-                });
-                const stored = Buffer.from(fallbackUser.password_hash, "hex");
-                if (hash.length === stored.length && crypto.timingSafeEqual(hash, stored)) {
-                    setUserCookie(response, fallbackUser, request);
-                    return response.json({ user: userSummary(fallbackUser.id, fallbackUser.id) });
-                }
-            }
-            throw problem(401, "Lambar waya ko kalmar sirri ba daidai ba ce.");
-        }
-
-        if (user.is_suspended) {
-            throw problem(401, "Asusunka an dinga daga. Tuntube gudanarwa don taimako.");
-        }
-
-        const hash = await new Promise((resolve, reject) => {
-            crypto.scrypt(password, Buffer.from(user.password_salt, "hex"), 64, (error, result) => {
-                if (error) reject(error);
-                else resolve(result);
-            });
+    }
+    if (!user && identifier && identifier.length <= 30) {
+        user = database.prepare(`
+            SELECT * FROM users WHERE username = ? COLLATE NOCASE
+        `).get(identifier);
+    }
+    if (!user || user.is_suspended) {
+        throw problem(401, "Phone number or username, or password, is incorrect.");
+    }
+    const hash = await new Promise((resolve, reject) => {
+        crypto.scrypt(password, Buffer.from(user.password_salt, "hex"), 64, (error, result) => {
+            if (error) reject(error);
+            else resolve(result);
         });
-        const stored = Buffer.from(user.password_hash, "hex");
-        if (hash.length !== stored.length || !crypto.timingSafeEqual(hash, stored)) {
-            throw problem(401, "Lambar waya ko kalmar sirri ba daidai ba ce.");
-        }
-        setUserCookie(response, user, request);
-        response.json({ user: userSummary(user.id, user.id) });
     });
-
-    app.post("/api/social/logout", ...write, (request, response) => {
+    const stored = Buffer.from(user.password_hash, "hex");
+    if (hash.length !== stored.length || !crypto.timingSafeEqual(hash, stored)) {
+        throw problem(401, "Phone number or username, or password, is incorrect.");
+    }
+    if (request.authRateLimitKey) {
+        authAttempts.delete(request.authRateLimitKey);
+    }
+    setUserCookie(response, user, request);
+    response.json({ user: userSummary(user.id, user.id) });
+});app.post("/api/social/logout", ...write, (request, response) => {
+        const token = parseCookie(request, cookieName);
+        const session = verifySession(token);
+        if (session && token) {
+            const tokenHash = sessionTokenHash(token);
+            const revokedAt = new Date().toISOString();
+            if (session.sessionId) {
+                database.prepare(`UPDATE user_sessions SET revoked_at = COALESCE(revoked_at, ?)
+                    WHERE session_id = ? AND token_hash = ? AND user_id = ?`)
+                    .run(revokedAt, session.sessionId, tokenHash, session.id);
+            } else {
+                const legacySessionId = `legacy:${tokenHash}`;
+                database.prepare(`INSERT OR IGNORE INTO user_sessions
+                    (session_id, token_hash, user_id, session_version, created_at, expires_at, revoked_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)`)
+                    .run(legacySessionId, tokenHash, session.id, session.version,
+                        revokedAt, new Date(session.expiresAt).toISOString(), revokedAt);
+            }
+        }
         clearUserCookie(response, request);
         response.json({ authenticated: false });
     });
@@ -742,14 +813,14 @@ function createSocialRoutes(app, options) {
     });
 
     app.post("/api/social/follow-requests/:id/:decision", ...write, (request, response) => {
-        const requesterId = idFrom(request.params.id, "BuÆ™atar bin asusu");
+        const requesterId = idFrom(request.params.id, "BuÃ†â„¢atar bin asusu");
         if (!["accept", "reject"].includes(request.params.decision)) {
             throw problem(404, "Ba a sami wannan mataki ba.");
         }
         const result = database.prepare(`
             DELETE FROM follow_requests WHERE requester_id = ? AND target_id = ?
         `).run(requesterId, request.user.id);
-        if (!result.changes) throw problem(404, "Ba a sami buÆ™atar bin asusu ba.");
+        if (!result.changes) throw problem(404, "Ba a sami buÃ†â„¢atar bin asusu ba.");
         if (request.params.decision === "accept") {
             database.prepare(`
                 INSERT OR IGNORE INTO follows (follower_id, following_id, created_at) VALUES (?, ?, ?)
@@ -765,7 +836,7 @@ function createSocialRoutes(app, options) {
         const isPrivate = request.body?.isPrivate === true;
         const messagePolicy = request.body?.messagePolicy;
         if (!["everyone", "following", "requests"].includes(messagePolicy)) {
-            throw problem(400, "Tsarin karÉ“ar saÆ™onni bai inganta ba.");
+            throw problem(400, "Tsarin karÃ‰â€œar saÃ†â„¢onni bai inganta ba.");
         }
         database.prepare(`
             UPDATE profiles SET full_name = ?, bio = ?, is_private = ?,
@@ -775,7 +846,7 @@ function createSocialRoutes(app, options) {
     });
 
     app.post("/api/social/profile/photo", ...write, profileUpload.single("photo"), (request, response) => {
-        if (!request.file) throw problem(400, "ZaÉ“i hoton profile.");
+        if (!request.file) throw problem(400, "ZaÃ‰â€œi hoton profile.");
         const mediaId = saveMedia(request.file, request.user.id, "profile", request.user.id);
         database.prepare("UPDATE profiles SET photo_media_id = ?, updated_at = ? WHERE user_id = ?")
             .run(mediaId, now(), request.user.id);
@@ -800,7 +871,7 @@ function createSocialRoutes(app, options) {
 
     app.post("/api/social/favorites/:movieId", ...write, (request, response) => {
         const movie = validateMovie(request.params.movieId);
-        if (!movie) throw problem(404, "Ba a sami fim É—in ba.");
+        if (!movie) throw problem(404, "Ba a sami fim Ã‰â€”in ba.");
         database.prepare(`
             INSERT OR IGNORE INTO favorites (user_id, movie_id, created_at) VALUES (?, ?, ?)
         `).run(request.user.id, movie.id, now());
@@ -824,6 +895,19 @@ function createSocialRoutes(app, options) {
         response.json({ studios });
     });
 
+    app.get("/api/social/uploader/studios", requireUser, (request, response) => {
+        if (request.user.role !== "uploader") {
+            throw problem(403, "Ba ka da izinin amfani da wannan bangaren.");
+        }
+        const studios = database.prepare(`
+            SELECT s.id, s.name, s.permission_status AS permissionStatus
+            FROM user_studio_upload_permissions p
+            JOIN studios s ON s.id = p.studio_id
+            WHERE p.user_id = ?
+            ORDER BY s.name
+        `).all(request.user.id);
+        response.json({ studios });
+    });
     app.post("/api/social/studios/:id/follow", ...write, (request, response) => {
         const studioId = idFrom(request.params.id, "Studio");
         const exists = database.prepare("SELECT id FROM studios WHERE id = ?").get(studioId);
@@ -841,8 +925,19 @@ function createSocialRoutes(app, options) {
     });
 
     app.get("/api/social/feed", requireUser, (request, response) => {
+        const authorUsername = typeof request.query.author === "string" ? request.query.author.trim().slice(0, 60) : "";
+        let authorId = null;
+        if (authorUsername) {
+            const author = database.prepare(`SELECT u.id FROM users u JOIN profiles p ON p.user_id = u.id
+                WHERE u.username = ? COLLATE NOCASE AND u.is_suspended = 0`).get(authorUsername);
+            if (!author || isBlocked(author.id, request.user.id) || !canViewProfile(author.id, request.user.id)) {
+                throw problem(404, "Ba a sami wannan mai amfani ba.");
+            }
+            authorId = author.id;
+        }
         const scope = request.query.scope === "following" ? "following"
-            : request.query.scope === "popular" ? "popular" : "discover";
+            : request.query.scope === "popular" ? "popular"
+                : request.query.scope === "for-you" ? "for-you" : "discover";
         const limit = Math.min(50, Math.max(1, Number.parseInt(request.query.limit, 10) || 20));
         const offset = Math.max(0, Number.parseInt(request.query.offset, 10) || 0);
         const access = `p.removed_at IS NULL AND (
@@ -858,7 +953,12 @@ function createSocialRoutes(app, options) {
         const order = scope === "popular"
             ? `(SELECT COUNT(*) FROM post_likes pl WHERE pl.post_id = p.id) * 2 +
                 (SELECT COUNT(*) FROM comments c WHERE c.post_id = p.id AND c.removed_at IS NULL) DESC, p.created_at DESC`
-            : "p.created_at DESC";
+            : scope === "for-you"
+                ? `(SELECT COUNT(*) FROM post_view_events v WHERE v.post_id = p.id AND v.viewed_at >= datetime('now', '-7 days')) ASC,
+                    (SELECT COUNT(*) FROM post_likes pl WHERE pl.post_id = p.id) +
+                    (SELECT COUNT(*) FROM comments c WHERE c.post_id = p.id AND c.removed_at IS NULL) DESC,
+                    p.created_at DESC`
+                : "p.created_at DESC";
         const rows = database.prepare(`
             SELECT p.id, p.author_id AS authorId, p.content, p.post_type AS postType,
                 p.movie_id AS movieId, p.rating, p.authorized_link AS authorizedLink,
@@ -868,12 +968,15 @@ function createSocialRoutes(app, options) {
                 m.poster_path AS posterUrl,
                 (SELECT COUNT(*) FROM post_likes pl WHERE pl.post_id = p.id) AS likesCount,
                 (SELECT COUNT(*) FROM comments c WHERE c.post_id = p.id AND c.removed_at IS NULL) AS commentsCount,
+                (SELECT COUNT(*) FROM post_view_events v WHERE v.post_id = p.id) AS organicViews,
+                (SELECT COALESCE(SUM(b.amount), 0) FROM admin_post_boosts b WHERE b.post_id = p.id) AS adminBoostViews,
                 EXISTS(SELECT 1 FROM post_likes pl WHERE pl.post_id = p.id AND pl.user_id = ?) AS likedByMe
+                , EXISTS(SELECT 1 FROM follows af WHERE af.follower_id = ? AND af.following_id = p.author_id) AS authorIsFollowing
             FROM posts p JOIN users u ON u.id = p.author_id
             JOIN profiles pr ON pr.user_id = p.author_id
             LEFT JOIN social_media sm ON sm.id = p.attachment_media_id
             LEFT JOIN movies m ON m.id = p.movie_id AND m.permission_confirmed = 1
-            WHERE ${access} AND NOT EXISTS (
+            WHERE ${access} AND (? IS NULL OR p.author_id = ?) AND NOT EXISTS (
                 SELECT 1 FROM blocks b WHERE
                     (b.blocker_id = p.author_id AND b.blocked_id = ?) OR
                     (b.blocker_id = ? AND b.blocked_id = p.author_id)
@@ -881,19 +984,21 @@ function createSocialRoutes(app, options) {
             ORDER BY ${order} LIMIT ? OFFSET ?
         `).all(...(scope === "following"
             ? [request.user.id, request.user.id, request.user.id, request.user.id,
-                request.user.id, request.user.id, request.user.id, limit, offset]
-            : [request.user.id, request.user.id, request.user.id, request.user.id, request.user.id, limit, offset]));
+                authorId, authorId, request.user.id, request.user.id, request.user.id, request.user.id, limit, offset]
+            : [request.user.id, request.user.id, request.user.id, request.user.id,
+                authorId, authorId, request.user.id, request.user.id, limit, offset]));
         response.json({ posts: rows.map((row) => postSummary(row, request.user.id)), scope });
     });
 
-    app.post("/api/social/posts", ...write, userActionLimit(12), socialUpload.single("attachment"), (request, response) => {
+    app.post("/api/social/posts", ...write, userActionLimit(12), postUpload.single("attachment"), (request, response) => {
         const content = boundedText(request.body?.content, 2000, "Rubutun post");
         const movie = validateMovie(request.body?.movieId || null);
         const authorizedLink = validateAuthorizedLink(request.body?.authorizedLink || null);
         if (!content && !movie && !authorizedLink && !request.file) {
             removeFile(request.file);
-            throw problem(400, "Æ˜ara rubutu, fim, hanyar da aka amince da ita, ko hoto.");
+            throw problem(400, "Ã†Ëœara rubutu, fim, hanyar da aka amince da ita, ko hoto.");
         }
+        validatePostUpload(request.file);
         const postId = crypto.randomUUID();
         const mediaId = saveMedia(request.file, request.user.id, "post", postId);
         const timestamp = now();
@@ -906,12 +1011,116 @@ function createSocialRoutes(app, options) {
             postId, request.user.id, content, movie ? "share" : "text",
             movie?.id || null, authorizedLink, mediaId, timestamp
         );
-        response.status(201).json({ post: { id: postId, content, movieId: movie?.id || null } });
+        response.status(201).json({ post: { id: postId, content, movieId: movie?.id || null, attachmentMediaId: mediaId } });
+    });
+
+    app.patch("/api/social/posts/:id", ...write, userActionLimit(20), postUpload.single("attachment"), (request, response) => {
+        const postId = idFrom(request.params.id, "Post");
+        const post = database.prepare("SELECT id, author_id AS authorId, attachment_media_id AS attachmentMediaId FROM posts WHERE id = ? AND removed_at IS NULL").get(postId);
+        if (!post || post.authorId !== request.user.id) throw problem(404, "Post not found.");
+        const content = boundedText(request.body?.content, 2000, "Post caption");
+        validatePostUpload(request.file);
+        let attachmentMediaId = post.attachmentMediaId;
+        if (request.file) {
+            const mediaId = saveMedia(request.file, request.user.id, "post", postId);
+            attachmentMediaId = mediaId;
+        }
+        database.prepare("UPDATE posts SET content = ?, attachment_media_id = ? WHERE id = ? AND author_id = ?")
+            .run(content, attachmentMediaId, postId, request.user.id);
+        if (request.file && post.attachmentMediaId) deleteMediaRecord(post.attachmentMediaId);
+        response.json({ updated: true });
+    });
+
+    app.delete("/api/social/posts/:id", ...write, userActionLimit(20), (request, response) => {
+        const postId = idFrom(request.params.id, "Post");
+        const post = database.prepare("SELECT id, author_id AS authorId FROM posts WHERE id = ? AND removed_at IS NULL").get(postId);
+        if (!post || post.authorId !== request.user.id) throw problem(404, "Post not found.");
+        database.prepare("UPDATE posts SET removed_at = ? WHERE id = ? AND author_id = ?").run(now(), postId, request.user.id);
+        response.json({ deleted: true });
+    });
+
+    app.post("/api/social/posts/:id/view", ...write, userActionLimit(90), (request, response) => {
+        const post = accessiblePost(idFrom(request.params.id, "Post"), request.user.id);
+        if (!post) throw problem(404, "Post not found.");
+        if (post.authorId === request.user.id) return response.json({ counted: false, reason: "creator-view" });
+        const key = `${request.user.id}:${post.id}`;
+        const timestamp = Date.now();
+        for (const [startedKey, startedAt] of postViewStarts) {
+            if (timestamp - startedAt > 10 * 60_000) postViewStarts.delete(startedKey);
+        }
+        if (request.body?.phase === "start") {
+            if (postViewStarts.size >= 5000) postViewStarts.delete(postViewStarts.keys().next().value);
+            postViewStarts.set(key, timestamp);
+            return response.status(202).json({ started: true });
+        }
+        if (request.body?.phase !== "complete") throw problem(400, "A view must start before it can be counted.");
+        const startedAt = postViewStarts.get(key);
+        const watchDurationMs = timestamp - (startedAt || timestamp);
+        postViewStarts.delete(key);
+        if (!startedAt || watchDurationMs < 2000) throw problem(400, "A qualified view requires at least two seconds of visible playback.");
+        const recent = database.prepare(`SELECT 1 FROM post_view_events
+            WHERE post_id = ? AND viewer_id = ? AND viewed_at >= datetime('now', '-24 hours') LIMIT 1`)
+            .get(post.id, request.user.id);
+        if (recent) return response.json({ counted: false, reason: "already-counted" });
+        database.prepare(`INSERT INTO post_view_events (id, post_id, viewer_id, viewed_at, watch_duration_ms)
+            VALUES (?, ?, ?, ?, ?)`)
+            .run(crypto.randomUUID(), post.id, request.user.id, now(), Math.min(watchDurationMs, 120000));
+        response.status(201).json({ counted: true });
+    });
+
+    app.get("/api/social/creator/analytics", requireUser, (request, response) => {
+        const userId = request.user.id;
+        const summary = database.prepare(`SELECT
+            (SELECT COUNT(*) FROM post_view_events v JOIN posts p ON p.id = v.post_id WHERE p.author_id = ? AND p.removed_at IS NULL) AS organicViews,
+            (SELECT COALESCE(SUM(b.amount), 0) FROM admin_post_boosts b JOIN posts p ON p.id = b.post_id WHERE p.author_id = ? AND p.removed_at IS NULL) AS adminBoostViews,
+            (SELECT COUNT(*) FROM post_likes l JOIN posts p ON p.id = l.post_id WHERE p.author_id = ? AND p.removed_at IS NULL) AS likes,
+            (SELECT COUNT(*) FROM comments c JOIN posts p ON p.id = c.post_id WHERE p.author_id = ? AND p.removed_at IS NULL AND c.removed_at IS NULL) AS comments,
+            (SELECT COUNT(*) FROM posts shared JOIN posts original ON original.id = shared.shared_post_id WHERE original.author_id = ? AND shared.removed_at IS NULL) AS shares,
+            (SELECT COUNT(*) FROM follows WHERE following_id = ?) AS followers`).get(userId, userId, userId, userId, userId, userId);
+        const posts = database.prepare(`SELECT p.id, p.content, p.created_at AS createdAt,
+            (SELECT COUNT(*) FROM post_view_events v WHERE v.post_id = p.id) AS organicViews,
+            (SELECT COALESCE(SUM(b.amount), 0) FROM admin_post_boosts b WHERE b.post_id = p.id) AS adminBoostViews,
+            (SELECT COUNT(*) FROM post_likes l WHERE l.post_id = p.id) AS likes,
+            (SELECT COUNT(*) FROM comments c WHERE c.post_id = p.id AND c.removed_at IS NULL) AS comments
+            FROM posts p WHERE p.author_id = ? AND p.removed_at IS NULL ORDER BY p.created_at DESC LIMIT 50`).all(userId);
+        const weekly = database.prepare(`SELECT substr(v.viewed_at, 1, 10) AS day, COUNT(*) AS views
+            FROM post_view_events v JOIN posts p ON p.id = v.post_id
+            WHERE p.author_id = ? AND p.removed_at IS NULL AND v.viewed_at >= datetime('now', '-7 days')
+            GROUP BY substr(v.viewed_at, 1, 10) ORDER BY day`).all(userId);
+        const previousWeekViews = database.prepare(`SELECT COUNT(*) AS count FROM post_view_events v
+            JOIN posts p ON p.id = v.post_id WHERE p.author_id = ? AND p.removed_at IS NULL
+            AND v.viewed_at >= datetime('now', '-14 days') AND v.viewed_at < datetime('now', '-7 days')`).get(userId).count;
+        const popular = database.prepare(`SELECT p.id, p.content, p.created_at AS createdAt,
+            (SELECT COUNT(*) FROM post_view_events v WHERE v.post_id = p.id) AS organicViews,
+            (SELECT COALESCE(SUM(b.amount), 0) FROM admin_post_boosts b WHERE b.post_id = p.id) AS adminBoostViews
+            FROM posts p WHERE p.author_id = ? AND p.removed_at IS NULL
+            ORDER BY organicViews + adminBoostViews DESC, p.created_at DESC LIMIT 1`).get(userId) || null;
+        const totals = { ...summary, displayedViews: summary.organicViews + summary.adminBoostViews,
+            uniqueViewers: database.prepare(`SELECT COUNT(DISTINCT v.viewer_id) AS count FROM post_view_events v JOIN posts p ON p.id = v.post_id WHERE p.author_id = ? AND p.removed_at IS NULL`).get(userId).count,
+            totalWatchDurationMs: database.prepare(`SELECT COALESCE(SUM(v.watch_duration_ms), 0) AS total FROM post_view_events v JOIN posts p ON p.id = v.post_id WHERE p.author_id = ? AND p.removed_at IS NULL`).get(userId).total,
+            weekly, weeklyOrganicViews: weekly.reduce((sum, item) => sum + item.views, 0), previousWeekViews,
+            weeklyGrowthPercent: previousWeekViews ? Math.round((weekly.reduce((sum, item) => sum + item.views, 0) - previousWeekViews) / previousWeekViews * 100) : null };
+        response.json({ summary: totals, posts: posts.map((post) => ({ ...post, displayedViews: post.organicViews + post.adminBoostViews })),
+            mostPopularPost: popular ? { ...popular, displayedViews: popular.organicViews + popular.adminBoostViews } : null });
+    });
+
+    app.get("/api/social/creator/highlights", requireUser, (request, response) => {
+        const creators = database.prepare(`SELECT u.id, u.username, pr.full_name AS fullName,
+            (SELECT COUNT(*) FROM post_view_events v JOIN posts p ON p.id = v.post_id
+                WHERE p.author_id = u.id AND p.removed_at IS NULL AND v.viewed_at >= datetime('now', '-7 days')) AS weeklyViews,
+            (SELECT COUNT(*) FROM post_likes l JOIN posts p ON p.id = l.post_id WHERE p.author_id = u.id AND p.removed_at IS NULL) AS likes,
+            (SELECT COUNT(*) FROM comments c JOIN posts p ON p.id = c.post_id WHERE p.author_id = u.id AND p.removed_at IS NULL AND c.removed_at IS NULL) AS comments
+            FROM users u JOIN profiles pr ON pr.user_id = u.id
+            WHERE u.is_suspended = 0 AND pr.is_private = 0 AND NOT EXISTS (
+                SELECT 1 FROM blocks b WHERE (b.blocker_id = u.id AND b.blocked_id = ?) OR (b.blocker_id = ? AND b.blocked_id = u.id)
+            ) AND EXISTS (SELECT 1 FROM posts p WHERE p.author_id = u.id AND p.removed_at IS NULL)
+            ORDER BY weeklyViews + likes * 2 + comments * 3 DESC, u.created_at ASC LIMIT 10`).all(request.user.id, request.user.id);
+        response.json({ creators: creators.map((creator, index) => ({ ...creator, rank: index + 1 })) });
     });
 
     app.post("/api/social/posts/:id/share", ...write, userActionLimit(20), (request, response) => {
         const original = accessiblePost(idFrom(request.params.id, "Post"), request.user.id);
-        if (!original) throw problem(404, "Ba a sami post É—in ba.");
+        if (!original) throw problem(404, "Ba a sami post Ã‰â€”in ba.");
         const content = boundedText(request.body?.content, 1000, "Rubutun rabawa");
         const postId = crypto.randomUUID();
         database.prepare(`
@@ -923,7 +1132,7 @@ function createSocialRoutes(app, options) {
 
     app.post("/api/social/posts/:id/like", ...write, (request, response) => {
         const post = accessiblePost(idFrom(request.params.id, "Post"), request.user.id);
-        if (!post) throw problem(404, "Ba a sami post É—in ba.");
+        if (!post) throw problem(404, "Ba a sami post Ã‰â€”in ba.");
         const existing = database.prepare("SELECT 1 FROM post_likes WHERE post_id = ? AND user_id = ?")
             .get(post.id, request.user.id);
         if (existing) {
@@ -940,7 +1149,7 @@ function createSocialRoutes(app, options) {
 
     app.get("/api/social/posts/:id/comments", requireUser, (request, response) => {
         const post = accessiblePost(idFrom(request.params.id, "Post"), request.user.id);
-        if (!post) throw problem(404, "Ba a sami post É—in ba.");
+        if (!post) throw problem(404, "Ba a sami post Ã‰â€”in ba.");
         const comments = database.prepare(`
             SELECT c.id, c.post_id AS postId, c.parent_id AS parentId,
                 c.content, c.created_at AS createdAt, u.id AS userId,
@@ -960,7 +1169,7 @@ function createSocialRoutes(app, options) {
 
     app.post("/api/social/posts/:id/comments", ...write, userActionLimit(40), (request, response) => {
         const post = accessiblePost(idFrom(request.params.id, "Post"), request.user.id);
-        if (!post) throw problem(404, "Ba a sami post É—in ba.");
+        if (!post) throw problem(404, "Ba a sami post Ã‰â€”in ba.");
         const content = boundedText(request.body?.content, 1000, "Sharhi", true);
         const parentId = request.body?.parentId ? idFrom(request.body.parentId, "Amsar sharhi") : null;
         let parent = null;
@@ -983,10 +1192,10 @@ function createSocialRoutes(app, options) {
 
     app.post("/api/social/movies/:movieId/reviews", ...write, userActionLimit(10), (request, response) => {
         const movie = validateMovie(request.params.movieId);
-        if (!movie) throw problem(404, "Ba a sami fim É—in ba.");
+        if (!movie) throw problem(404, "Ba a sami fim Ã‰â€”in ba.");
         const rating = Number(request.body?.rating);
         if (!Number.isInteger(rating) || rating < 1 || rating > 5) {
-            throw problem(400, "Æ˜imar fim ta kasance daga tauraro 1 zuwa 5.");
+            throw problem(400, "Ã†Ëœimar fim ta kasance daga tauraro 1 zuwa 5.");
         }
         const body = boundedText(request.body?.body, 2000, "Sharhin fim");
         const timestamp = now();
@@ -1093,7 +1302,7 @@ function createSocialRoutes(app, options) {
         const type = request.body?.targetType;
         const targetId = idFrom(request.body?.targetId, "Abin da aka kai rahoto");
         const reason = boundedText(request.body?.reason, 100, "Dalilin rahoto", true);
-        const details = boundedText(request.body?.details, 1000, "Æ˜arin bayani");
+        const details = boundedText(request.body?.details, 1000, "Ã†Ëœarin bayani");
         if (!["user", "post", "comment", "message", "group"].includes(type)) {
             throw problem(400, "Nau'in rahoto bai inganta ba.");
         }
@@ -1143,7 +1352,7 @@ function createSocialRoutes(app, options) {
     });
 
     app.post("/api/social/conversations/:userId", ...write, (request, response) => {
-        const peerId = idFrom(request.params.userId, "Mai karÉ“ar saÆ™o");
+        const peerId = idFrom(request.params.userId, "Mai karÃ‰â€œar saÃ†â„¢o");
         if (peerId === request.user.id || isBlocked(request.user.id, peerId)) {
             throw problem(404, "Ba a sami wannan mai amfani ba.");
         }
@@ -1157,7 +1366,7 @@ function createSocialRoutes(app, options) {
             SELECT 1 FROM follows WHERE follower_id = ? AND following_id = ?
         `).get(request.user.id, peerId));
         if (peer.messagePolicy === "following" && !follows) {
-            throw problem(403, "Wannan mai amfani yana karÉ“ar saÆ™onni daga mutanen da yake bi kawai.");
+            throw problem(403, "Wannan mai amfani yana karÃ‰â€œar saÃ†â„¢onni daga mutanen da yake bi kawai.");
         }
         const [participantA, participantB] = [request.user.id, peerId].sort();
         const existing = database.prepare(`
@@ -1215,7 +1424,7 @@ function createSocialRoutes(app, options) {
         const conversation = canAccessConversation(idFrom(request.params.id, "Tattaunawa"), request.user.id);
         if (!conversation || conversation.request_status !== "pending" ||
             conversation.request_target_id !== request.user.id) {
-            throw problem(404, "Ba a sami buÆ™atar saÆ™o ba.");
+            throw problem(404, "Ba a sami buÃ†â„¢atar saÃ†â„¢o ba.");
         }
         database.prepare(`
             UPDATE conversations SET request_status = 'accepted', request_target_id = NULL, updated_at = ?
@@ -1228,7 +1437,7 @@ function createSocialRoutes(app, options) {
         const conversation = canAccessConversation(idFrom(request.params.id, "Tattaunawa"), request.user.id);
         if (!conversation || conversation.request_status !== "pending" ||
             conversation.request_target_id !== request.user.id) {
-            throw problem(404, "Ba a sami buÆ™atar saÆ™o ba.");
+            throw problem(404, "Ba a sami buÃ†â„¢atar saÃ†â„¢o ba.");
         }
         database.prepare("UPDATE conversations SET request_status = 'declined', updated_at = ? WHERE id = ?")
             .run(now(), conversation.id);
@@ -1241,7 +1450,7 @@ function createSocialRoutes(app, options) {
         const peerId = conversation.participant_a === request.user.id
             ? conversation.participant_b : conversation.participant_a;
         if (isBlocked(request.user.id, peerId) || conversation.request_status === "declined") {
-            throw problem(403, "Ba za a iya buÉ—e wannan tattaunawar ba.");
+            throw problem(403, "Ba za a iya buÃ‰â€”e wannan tattaunawar ba.");
         }
         database.prepare(`
             UPDATE messages SET delivered_at = COALESCE(delivered_at, ?), read_at = COALESCE(read_at, ?)
@@ -1253,7 +1462,7 @@ function createSocialRoutes(app, options) {
                 m.reply_to_id AS replyToId, m.delivered_at AS deliveredAt,
                 m.read_at AS readAt, m.deleted_at AS deletedAt, m.created_at AS createdAt,
                 m2.content AS replyContent, m2.sender_id AS replySenderId,
-                media.mime_type AS attachmentMimeType,
+                media.mime_type AS attachmentMimeType, media.original_name AS attachmentOriginalName,
                 movie.title AS movieTitle, movie.poster_path AS posterUrl
             FROM messages m LEFT JOIN messages m2 ON m2.id = m.reply_to_id
             LEFT JOIN social_media media ON media.id = m.attachment_media_id
@@ -1291,7 +1500,7 @@ function createSocialRoutes(app, options) {
                 ? conversation.participant_b : conversation.participant_a;
             if (isBlocked(request.user.id, peerId)) {
                 removeFile(request.file);
-                throw problem(403, "Ba za a iya aika saÆ™o ga wannan mai amfani ba.");
+                throw problem(403, "Ba za a iya aika saÃ†â„¢o ga wannan mai amfani ba.");
             }
             if (conversation.request_status === "declined" ||
                 (conversation.request_status === "pending" &&
@@ -1299,21 +1508,21 @@ function createSocialRoutes(app, options) {
                         database.prepare("SELECT COUNT(*) AS count FROM messages WHERE conversation_id = ?")
                             .get(conversation.id).count > 0))) {
                 removeFile(request.file);
-                throw problem(403, "Dole ne a amince da buÆ™atar saÆ™o kafin a ci gaba.");
+                throw problem(403, "Dole ne a amince da buÃ†â„¢atar saÃ†â„¢o kafin a ci gaba.");
             }
-            const content = boundedText(request.body?.content, 3000, "SaÆ™o");
+            const content = boundedText(request.body?.content, 3000, "SaÃ†â„¢o");
             const movie = validateMovie(request.body?.movieId || null);
             const authorizedLink = validateAuthorizedLink(request.body?.authorizedLink || null);
             if (!content && !movie && !authorizedLink && !request.file) {
                 removeFile(request.file);
-                throw problem(400, "SaÆ™o ba zai zama babu komai ba.");
+                throw problem(400, "SaÃ†â„¢o ba zai zama babu komai ba.");
             }
-            const replyToId = request.body?.replyToId ? idFrom(request.body.replyToId, "SaÆ™on amsa") : null;
+            const replyToId = request.body?.replyToId ? idFrom(request.body.replyToId, "SaÃ†â„¢on amsa") : null;
             if (replyToId && !database.prepare(`
                 SELECT id FROM messages WHERE id = ? AND conversation_id = ?
             `).get(replyToId, conversation.id)) {
                 removeFile(request.file);
-                throw problem(400, "SaÆ™on da za a amsa ba ya cikin wannan tattaunawa.");
+                throw problem(400, "SaÃ†â„¢on da za a amsa ba ya cikin wannan tattaunawa.");
             }
             const mediaId = saveMedia(request.file, request.user.id, "direct-message", conversation.id);
             const messageId = crypto.randomUUID();
@@ -1338,7 +1547,7 @@ function createSocialRoutes(app, options) {
         });
 
     app.post("/api/social/messages/:id/reactions", ...write, (request, response) => {
-        const messageId = idFrom(request.params.id, "SaÆ™o");
+        const messageId = idFrom(request.params.id, "SaÃ†â„¢o");
         const reaction = boundedText(request.body?.reaction, 16, "Alamar martani", true);
         const message = database.prepare(`
             SELECT m.id, c.participant_a AS participantA, c.participant_b AS participantB
@@ -1347,7 +1556,7 @@ function createSocialRoutes(app, options) {
         `).get(messageId);
         if (!message || ![message.participantA, message.participantB].includes(request.user.id) ||
             isBlocked(message.participantA, message.participantB)) {
-            throw problem(404, "Ba a sami saÆ™on ba.");
+            throw problem(404, "Ba a sami saÃ†â„¢on ba.");
         }
         if (!reactions.has(reaction)) throw problem(400, "Ba a amince da wannan martani ba.");
         const existing = database.prepare(`
@@ -1371,7 +1580,7 @@ function createSocialRoutes(app, options) {
             SELECT id, sender_id AS senderId, attachment_media_id AS attachmentMediaId
             FROM messages WHERE id = ?
         `).get(request.params.id);
-        if (!message || message.senderId !== request.user.id) throw problem(404, "Ba a sami saÆ™onka ba.");
+        if (!message || message.senderId !== request.user.id) throw problem(404, "Ba a sami saÃ†â„¢onka ba.");
         database.prepare(`
             UPDATE messages SET content = '', movie_id = NULL, authorized_link = NULL,
                 attachment_media_id = NULL, deleted_at = ?, read_at = NULL WHERE id = ?
@@ -1397,9 +1606,9 @@ function createSocialRoutes(app, options) {
     });
 
     app.post("/api/social/groups", ...write, userActionLimit(5), (request, response) => {
-        if (!request.user.can_create_groups) throw problem(403, "Ba a ba ka izinin Æ™irÆ™irar Æ™ungiya ba.");
-        const name = boundedText(request.body?.name, 80, "Sunan Æ™ungiya", true);
-        const description = boundedText(request.body?.description, 500, "Bayanin Æ™ungiya");
+        if (!request.user.can_create_groups) throw problem(403, "Ba a ba ka izinin Ã†â„¢irÃ†â„¢irar Ã†â„¢ungiya ba.");
+        const name = boundedText(request.body?.name, 80, "Sunan Ã†â„¢ungiya", true);
+        const description = boundedText(request.body?.description, 500, "Bayanin Ã†â„¢ungiya");
         const groupId = crypto.randomUUID();
         const timestamp = now();
         database.exec("BEGIN IMMEDIATE");
@@ -1419,9 +1628,9 @@ function createSocialRoutes(app, options) {
     });
 
     app.post("/api/social/groups/:id/join", ...write, (request, response) => {
-        const groupId = idFrom(request.params.id, "Æ˜ungiya");
+        const groupId = idFrom(request.params.id, "Ã†Ëœungiya");
         if (!database.prepare("SELECT id FROM groups WHERE id = ?").get(groupId)) {
-            throw problem(404, "Ba a sami Æ™ungiyar ba.");
+            throw problem(404, "Ba a sami Ã†â„¢ungiyar ba.");
         }
         database.prepare(`
             INSERT OR IGNORE INTO group_members (group_id, user_id, role, joined_at)
@@ -1434,15 +1643,15 @@ function createSocialRoutes(app, options) {
         const membership = database.prepare(`
             SELECT role FROM group_members WHERE group_id = ? AND user_id = ?
         `).get(request.params.id, request.user.id);
-        if (membership?.role === "owner") throw problem(409, "Mai Æ™ungiya ba zai iya fita ba tare da canja mallaka ba.");
+        if (membership?.role === "owner") throw problem(409, "Mai Ã†â„¢ungiya ba zai iya fita ba tare da canja mallaka ba.");
         database.prepare("DELETE FROM group_members WHERE group_id = ? AND user_id = ?")
             .run(request.params.id, request.user.id);
         response.json({ joined: false });
     });
 
     app.get("/api/social/groups/:id/messages", requireUser, (request, response) => {
-        const groupId = idFrom(request.params.id, "Æ˜ungiya");
-        if (!canAccessGroup(groupId, request.user.id)) throw problem(403, "Sai ka shiga Æ™ungiyar kafin ka karanta saÆ™onni.");
+        const groupId = idFrom(request.params.id, "Ã†Ëœungiya");
+        if (!canAccessGroup(groupId, request.user.id)) throw problem(403, "Sai ka shiga Ã†â„¢ungiyar kafin ka karanta saÃ†â„¢onni.");
         database.prepare(`
             UPDATE notifications SET read_at = COALESCE(read_at, ?)
             WHERE user_id = ? AND type = 'group_message' AND entity_id = ?
@@ -1452,7 +1661,7 @@ function createSocialRoutes(app, options) {
                 gm.content, gm.movie_id AS movieId, gm.authorized_link AS authorizedLink,
                 gm.attachment_media_id AS attachmentMediaId, gm.reply_to_id AS replyToId,
                 gm.created_at AS createdAt, reply.content AS replyContent,
-                media.mime_type AS attachmentMimeType,
+                media.mime_type AS attachmentMimeType, media.original_name AS attachmentOriginalName,
                 movie.title AS movieTitle, movie.poster_path AS posterUrl
             FROM group_messages gm JOIN users u ON u.id = gm.sender_id
             JOIN profiles p ON p.user_id = gm.sender_id
@@ -1479,24 +1688,24 @@ function createSocialRoutes(app, options) {
 
     app.post("/api/social/groups/:id/messages", ...write, userActionLimit(60),
         socialUpload.single("attachment"), (request, response) => {
-            const groupId = idFrom(request.params.id, "Æ˜ungiya");
+            const groupId = idFrom(request.params.id, "Ã†Ëœungiya");
             if (!canAccessGroup(groupId, request.user.id)) {
                 removeFile(request.file);
-                throw problem(403, "Sai ka shiga Æ™ungiyar kafin ka aika saÆ™o.");
+                throw problem(403, "Sai ka shiga Ã†â„¢ungiyar kafin ka aika saÃ†â„¢o.");
             }
-            const content = boundedText(request.body?.content, 3000, "SaÆ™on Æ™ungiya");
+            const content = boundedText(request.body?.content, 3000, "SaÃ†â„¢on Ã†â„¢ungiya");
             const movie = validateMovie(request.body?.movieId || null);
             const authorizedLink = validateAuthorizedLink(request.body?.authorizedLink || null);
             if (!content && !movie && !authorizedLink && !request.file) {
                 removeFile(request.file);
-                throw problem(400, "SaÆ™on Æ™ungiya ba zai zama babu komai ba.");
+                throw problem(400, "SaÃ†â„¢on Ã†â„¢ungiya ba zai zama babu komai ba.");
             }
-            const replyToId = request.body?.replyToId ? idFrom(request.body.replyToId, "SaÆ™on amsa") : null;
+            const replyToId = request.body?.replyToId ? idFrom(request.body.replyToId, "SaÃ†â„¢on amsa") : null;
             if (replyToId && !database.prepare(`
                 SELECT id FROM group_messages WHERE id = ? AND group_id = ? AND removed_at IS NULL
             `).get(replyToId, groupId)) {
                 removeFile(request.file);
-                throw problem(400, "SaÆ™on da za a amsa ba ya cikin Æ™ungiyar.");
+                throw problem(400, "SaÃ†â„¢on da za a amsa ba ya cikin Ã†â„¢ungiyar.");
             }
             const mediaId = saveMedia(request.file, request.user.id, "group-message", groupId);
             const messageId = crypto.randomUUID();
@@ -1522,14 +1731,14 @@ function createSocialRoutes(app, options) {
         });
 
     app.post("/api/social/group-messages/:id/reactions", ...write, (request, response) => {
-        const messageId = idFrom(request.params.id, "SaÆ™on Æ™ungiya");
+        const messageId = idFrom(request.params.id, "SaÃ†â„¢on Ã†â„¢ungiya");
         const reaction = boundedText(request.body?.reaction, 16, "Alamar martani", true);
         const message = database.prepare(`
             SELECT id, group_id AS groupId FROM group_messages
             WHERE id = ? AND removed_at IS NULL
         `).get(messageId);
         if (!message || !canAccessGroup(message.groupId, request.user.id)) {
-            throw problem(404, "Ba a sami saÆ™on Æ™ungiya ba.");
+            throw problem(404, "Ba a sami saÃ†â„¢on Ã†â„¢ungiya ba.");
         }
         if (!reactions.has(reaction)) throw problem(400, "Ba a amince da wannan martani ba.");
         const existing = database.prepare(`
@@ -1550,14 +1759,28 @@ function createSocialRoutes(app, options) {
 
     app.get("/api/social/media/:id", requireUser, (request, response) => {
         const media = database.prepare("SELECT * FROM social_media WHERE id = ?").get(request.params.id);
-        if (!media || !canAccessMedia(media, request.user.id)) throw problem(404, "Ba a sami fayil É—in ba.");
+        if (!media || !canAccessMedia(media, request.user.id)) throw problem(404, "Ba a sami fayil Ã‰â€”in ba.");
         const filePath = path.join(socialUploads, media.file_name);
-        if (!fs.existsSync(filePath)) throw problem(404, "Fayil É—in ba ya nan a server.");
+        if (!fs.existsSync(filePath)) throw problem(404, "Fayil Ã‰â€”in ba ya nan a server.");
         response.setHeader("Content-Type", media.mime_type);
         response.setHeader("X-Content-Type-Options", "nosniff");
+        const downloadVideo = request.query.download === "1" && media.purpose === "post" && media.mime_type.startsWith("video/");
         response.setHeader("Content-Disposition",
-            media.mime_type.startsWith("image/") || media.mime_type.startsWith("audio/")
+            downloadVideo
+                ? `attachment; filename="${path.basename(media.file_name)}"`
+                : media.mime_type.startsWith("image/") || media.mime_type.startsWith("audio/") || media.mime_type.startsWith("video/")
                 ? "inline" : "attachment");
+        response.sendFile(filePath);
+    });
+
+    app.get("/api/admin/social/media/:id", requireAdmin, (request, response) => {
+        const media = database.prepare("SELECT * FROM social_media WHERE id = ? AND purpose = 'post'").get(request.params.id);
+        if (!media) throw problem(404, "Post media not found.");
+        const filePath = path.join(socialUploads, media.file_name);
+        if (!fs.existsSync(filePath)) throw problem(404, "Post media is unavailable.");
+        response.setHeader("Content-Type", media.mime_type);
+        response.setHeader("X-Content-Type-Options", "nosniff");
+        response.setHeader("Content-Disposition", "inline");
         response.sendFile(filePath);
     });
 
@@ -1578,7 +1801,7 @@ function createSocialRoutes(app, options) {
             SELECT id, target_type AS targetType, target_id AS targetId
             FROM reports WHERE id = ? AND status = 'open'
         `).get(request.params.id);
-        if (!report) throw problem(404, "Ba a sami rahoto a buÉ—e ba.");
+        if (!report) throw problem(404, "Ba a sami rahoto a buÃ‰â€”e ba.");
         const action = request.body?.action;
         if (!["dismiss", "resolve", "remove-content", "suspend-user"].includes(action)) {
             throw problem(400, "Matakin gudanarwa bai inganta ba.");
@@ -1620,7 +1843,7 @@ function createSocialRoutes(app, options) {
                 for (const item of media) deleteMediaRecord(item.mediaId);
                 database.prepare("DELETE FROM groups WHERE id = ?").run(report.targetId);
             } else {
-                throw problem(400, "Wannan rahoto ba na cire post ko saÆ™o ba ne.");
+                throw problem(400, "Wannan rahoto ba na cire post ko saÃ†â„¢o ba ne.");
             }
         }
         const status = action === "dismiss" ? "dismissed" : "resolved";
@@ -1632,49 +1855,254 @@ function createSocialRoutes(app, options) {
 
     app.get("/api/admin/social/users", requireAdmin, (request, response) => {
         const users = database.prepare(`
-            SELECT u.id, u.username, u.role, u.is_suspended AS isSuspended,
-                u.can_create_groups AS canCreateGroups, u.created_at AS createdAt,
+            SELECT u.id, u.username,
+                CASE WHEN u.is_uploader = 1 THEN 'uploader' ELSE u.role END AS role,
+                u.is_suspended AS isSuspended,
+                u.can_create_groups AS canCreateGroups,
+                u.created_at AS createdAt,
                 p.full_name AS fullName
-            FROM users u JOIN profiles p ON p.user_id = u.id
-            ORDER BY u.created_at DESC LIMIT 200
+            FROM users u
+            JOIN profiles p ON p.user_id = u.id
+            ORDER BY u.created_at DESC
+            LIMIT 200
         `).all();
-        response.json({ users });
+        const permissionRows = database.prepare(`
+            SELECT user_id, studio_id
+            FROM user_studio_upload_permissions
+            WHERE user_id IN (
+                SELECT id FROM users ORDER BY created_at DESC LIMIT 200
+            )
+        `).all();
+        const permissionsByUser = new Map();
+        for (const row of permissionRows) {
+            if (!permissionsByUser.has(row.user_id)) {
+                permissionsByUser.set(row.user_id, []);
+            }
+            permissionsByUser.get(row.user_id).push(row.studio_id);
+        }
+        response.json({
+            users: users.map((user) => ({
+                ...user,
+                studioIds: permissionsByUser.get(user.id) || []
+            }))
+        });
     });
-
     app.patch("/api/admin/social/users/:id", sameOrigin, requireAdmin, (request, response) => {
         const userId = idFrom(request.params.id, "Asusun");
-        const user = database.prepare("SELECT id FROM users WHERE id = ?").get(userId);
+        const user = database.prepare(`
+            SELECT id, is_uploader FROM users WHERE id = ?
+        `).get(userId);
         if (!user) throw problem(404, "Ba a sami asusun ba.");
         const role = request.body?.role;
         const suspended = request.body?.suspended;
         const canCreateGroups = request.body?.canCreateGroups;
-        if (role !== undefined && !["user", "agent", "studio"].includes(role)) {
+        const hasStudioIds = Object.prototype.hasOwnProperty.call(
+            request.body || {},
+            "studioIds"
+        );
+        if (role !== undefined &&
+            !["user", "agent", "studio", "uploader"].includes(role)) {
             throw problem(400, "Matsayin asusu bai inganta ba.");
         }
         if (suspended !== undefined && typeof suspended !== "boolean") {
             throw problem(400, "Matsayin dakatarwar asusu bai inganta ba.");
         }
         if (canCreateGroups !== undefined && typeof canCreateGroups !== "boolean") {
-            throw problem(400, "Izinin Æ™irÆ™irar Æ™ungiya bai inganta ba.");
+            throw problem(400, "Izinin ƙirƙirar ƙungiya bai inganta ba.");
         }
-        database.prepare(`
-            UPDATE users SET role = COALESCE(?, role),
-                is_suspended = COALESCE(?, is_suspended),
-                can_create_groups = COALESCE(?, can_create_groups),
-                session_version = session_version + CASE
-                    WHEN ? IS NOT NULL AND ? != is_suspended THEN 1 ELSE 0 END,
-                updated_at = ? WHERE id = ?
-        `).run(
-            role ?? null,
-            suspended === undefined ? null : Number(suspended),
-            canCreateGroups === undefined ? null : Number(canCreateGroups),
-            suspended === undefined ? null : Number(suspended),
-            suspended === undefined ? null : Number(suspended),
-            now(),
-            userId
-        );
-        response.json({ updated: true });
+        let studioIds = [];
+        if (hasStudioIds) {
+            if (!Array.isArray(request.body.studioIds) ||
+                request.body.studioIds.length > 100 ||
+                request.body.studioIds.some(
+                    (id) => typeof id !== "string" || !id.trim()
+                )) {
+                throw problem(400, "Izinin Studios bai inganta ba.");
+            }
+            studioIds = [...new Set(
+                request.body.studioIds.map((id) => id.trim())
+            )];
+        }
+        const willBeUploader = role === undefined
+            ? Boolean(user.is_uploader)
+            : role === "uploader";
+        if (hasStudioIds && !willBeUploader && studioIds.length > 0) {
+            throw problem(400, "Uploader kawai zai iya samun izinin Studio.");
+        }
+        if (hasStudioIds && studioIds.length > 0) {
+            const placeholders = studioIds.map(() => "?").join(",");
+            const existingStudios = database.prepare(`
+                SELECT id FROM studios WHERE id IN (${placeholders})
+            `).all(...studioIds);
+            if (existingStudios.length !== studioIds.length) {
+                throw problem(400, "Ba a sami dukkan Studios da aka zaɓa ba.");
+            }
+        }
+        const storedRole = role === undefined
+            ? null
+            : (role === "uploader" ? "user" : role);
+        const isUploader = role === undefined
+            ? null
+            : Number(role === "uploader");
+
+        database.exec("BEGIN IMMEDIATE");
+        try {
+            database.prepare(`
+                UPDATE users SET
+                    role = COALESCE(?, role),
+                    is_uploader = COALESCE(?, is_uploader),
+                    is_suspended = COALESCE(?, is_suspended),
+                    can_create_groups = COALESCE(?, can_create_groups),
+                    session_version = session_version + CASE
+                        WHEN (? IS NOT NULL OR ? IS NOT NULL)
+                          OR (? IS NOT NULL AND ? != is_suspended)
+                          OR ?
+                        THEN 1 ELSE 0 END,
+                    updated_at = ?
+                WHERE id = ?
+            `).run(
+                storedRole,
+                isUploader,
+                suspended === undefined ? null : Number(suspended),
+                canCreateGroups === undefined ? null : Number(canCreateGroups),
+                storedRole,
+                isUploader,
+                suspended === undefined ? null : Number(suspended),
+                suspended === undefined ? null : Number(suspended),
+                Number(hasStudioIds || (role !== undefined && role !== "uploader")),
+                now(),
+                userId
+            );
+            if (hasStudioIds || (role !== undefined && role !== "uploader")) {
+                database.prepare(`
+                    DELETE FROM user_studio_upload_permissions
+                    WHERE user_id = ?
+                `).run(userId);
+            }
+            if (hasStudioIds && willBeUploader) {
+                const insertPermission = database.prepare(`
+                    INSERT INTO user_studio_upload_permissions
+                        (user_id, studio_id, created_at)
+                    VALUES (?, ?, ?)
+                `);
+                const timestamp = now();
+                for (const studioId of studioIds) {
+                    insertPermission.run(userId, studioId, timestamp);
+                }
+            }
+            database.exec("COMMIT");
+        } catch (error) {
+            database.exec("ROLLBACK");
+            throw error;
+        }
+        const savedPermissions = database.prepare(`
+            SELECT studio_id
+            FROM user_studio_upload_permissions
+            WHERE user_id = ?
+        `).all(userId);
+
+        response.json({
+            updated: true,
+            ...(hasStudioIds ? { studioIds } : {})
+        });
+    });
+
+    app.get("/api/admin/social/posts", requireAdmin, (request, response) => {
+        const query = typeof request.query.q === "string" ? request.query.q.trim().slice(0, 120) : "";
+        const requestedLimit = Number.parseInt(request.query.limit, 10);
+        const limit = Number.isInteger(requestedLimit) ? Math.min(Math.max(requestedLimit, 1), 100) : 50;
+        const rows = database.prepare(`
+            SELECT p.id, u.username AS authorUsername,
+                pr.full_name AS authorFullName, p.content, p.post_type AS postType,
+                p.movie_id AS movieId, m.title AS movieTitle, p.rating,
+                p.removed_at AS removedAt, p.created_at AS createdAt,
+                p.attachment_media_id AS attachmentMediaId, sm.mime_type AS attachmentMimeType,
+                (SELECT COUNT(*) FROM comments c WHERE c.post_id = p.id) AS commentCount,
+                (SELECT COUNT(*) FROM post_likes l WHERE l.post_id = p.id) AS likeCount,
+                (SELECT COUNT(*) FROM post_view_events v WHERE v.post_id = p.id) AS organicViews,
+                (SELECT COALESCE(SUM(b.amount), 0) FROM admin_post_boosts b WHERE b.post_id = p.id) AS adminBoostViews
+            FROM posts p JOIN users u ON u.id = p.author_id
+            LEFT JOIN profiles pr ON pr.user_id = p.author_id
+            LEFT JOIN movies m ON m.id = p.movie_id
+            LEFT JOIN social_media sm ON sm.id = p.attachment_media_id
+            WHERE ? = '' OR p.content LIKE ? OR u.username LIKE ?
+            ORDER BY p.created_at DESC LIMIT ?
+        `).all(query, `%${query}%`, `%${query}%`, limit);
+        response.json({ posts: rows.map((post) => ({ ...post,
+            attachmentUrl: post.attachmentMediaId ? `/api/admin/social/media/${encodeURIComponent(post.attachmentMediaId)}` : null,
+            displayedViews: post.organicViews + post.adminBoostViews
+        })) });
+    });
+
+    app.post("/api/admin/social/posts/:id/boost", sameOrigin, requireAdmin, (request, response) => {
+        const postId = idFrom(request.params.id, "Post");
+        const post = database.prepare("SELECT id FROM posts WHERE id = ? AND removed_at IS NULL").get(postId);
+        if (!post) throw problem(404, "Post not found.");
+        const amount = Number(request.body?.amount);
+        if (!Number.isSafeInteger(amount) || amount < 1 || amount > 1000000) {
+            throw problem(400, "Boost amount must be a whole number between 1 and 1,000,000.");
+        }
+        const note = boundedText(request.body?.note, 500, "Boost note");
+        const boostId = crypto.randomUUID();
+        database.prepare(`INSERT INTO admin_post_boosts (id, post_id, admin_username, amount, note, created_at)
+            VALUES (?, ?, ?, ?, ?, ?)`)
+            .run(boostId, postId, request.admin.username, amount, note, now());
+        response.status(201).json({ boostId, amount, addedBy: request.admin.username });
+    });
+
+    app.get("/api/admin/social/boost-history", requireAdmin, (request, response) => {
+        const rows = database.prepare(`SELECT b.id, b.post_id AS postId, b.admin_username AS adminUsername,
+            b.amount, b.note, b.created_at AS createdAt, u.username AS authorUsername, p.content
+            FROM admin_post_boosts b JOIN posts p ON p.id = b.post_id JOIN users u ON u.id = p.author_id
+            ORDER BY b.created_at DESC LIMIT 250`).all();
+        response.json({ boosts: rows });
+    });
+
+    app.get("/api/admin/social/posts/:id/comments", requireAdmin, (request, response) => {
+        const exists = database.prepare("SELECT 1 FROM posts WHERE id = ?").get(request.params.id);
+        if (!exists) { response.status(404).json({ error: "Post not found." }); return; }
+        const comments = database.prepare(`
+            SELECT c.id, c.parent_id AS parentId,
+                u.username AS authorUsername, p.full_name AS authorFullName,
+                c.content, c.removed_at AS removedAt, c.created_at AS createdAt
+            FROM comments c JOIN users u ON u.id = c.author_id
+            LEFT JOIN profiles p ON p.user_id = c.author_id
+            WHERE c.post_id = ? ORDER BY c.created_at DESC LIMIT 250
+        `).all(request.params.id);
+        response.json({ comments });
+    });
+
+    app.patch("/api/admin/social/posts/:id", sameOrigin, requireAdmin, (request, response) => {
+        const action = request.body?.action;
+        if (!["remove", "restore"].includes(action)) {
+            response.status(400).json({ error: "Choose remove or restore for this post." }); return;
+        }
+        const post = database.prepare("SELECT id FROM posts WHERE id = ?").get(request.params.id);
+        if (!post) { response.status(404).json({ error: "Post not found." }); return; }
+        const removedAt = action === "remove" ? now() : null;
+        database.prepare("UPDATE posts SET removed_at = ? WHERE id = ?").run(removedAt, post.id);
+        response.json({ updated: true, removed: action === "remove" });
+    });
+
+    app.patch("/api/admin/social/comments/:id", sameOrigin, requireAdmin, (request, response) => {
+        const action = request.body?.action;
+        if (!["remove", "restore"].includes(action)) {
+            response.status(400).json({ error: "Choose remove or restore for this comment." }); return;
+        }
+        const comment = database.prepare("SELECT id FROM comments WHERE id = ?").get(request.params.id);
+        if (!comment) { response.status(404).json({ error: "Comment not found." }); return; }
+        const removedAt = action === "remove" ? now() : null;
+        database.prepare("UPDATE comments SET removed_at = ? WHERE id = ?").run(removedAt, comment.id);
+        response.json({ updated: true, removed: action === "remove" });
     });
 }
 
-module.exports = { createSocialRoutes, notifyStudioFollowers, cleanupSocialUpload };
+module.exports = {
+    createSocialRoutes,
+    notifyStudioFollowers,
+    cleanupSocialUpload,
+    requireSocialUser: requireUser,
+    getSocialUserForRequest: loadSessionUser,
+    authorizeDirectCall,
+    notify
+};

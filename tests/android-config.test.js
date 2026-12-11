@@ -52,14 +52,14 @@ function loadNativeServerSettings() {
 
 test("native app requires HTTPS, rejects localhost, and uses the configured cloud URL", async () => {
     const native = loadNativeServerSettings();
-    assert.equal(native.details.open, true);
+    assert.equal(native.details.open, false);
 
     let prevented = false;
     native.input.value = "https://localhost:3000";
     native.listeners.submit({ preventDefault() { prevented = true; } });
     assert.equal(prevented, true);
     assert.match(native.message.textContent, /localhost/i);
-    assert.equal(native.window.hfServerUrl(), "");
+    assert.equal(native.window.hfServerUrl(), "https://hausa-film-finder-ai.onrender.com");
 
     native.input.value = "https://films.example.invalid";
     native.listeners.submit({ preventDefault() {} });
@@ -84,6 +84,43 @@ test("Android manifest requests network, camera, and microphone but not broad me
 test("Android web assets retain the phone layout breakpoint", () => {
     const css = fs.readFileSync(path.join(root, "style.css"), "utf8");
     assert.match(css, /@media\s*\(max-width:\s*\d+px\)/);
+});
+
+test("Android preparation includes every local script referenced by the root app", () => {
+    const html = fs.readFileSync(path.join(root, "index.html"), "utf8");
+    const preparation = fs.readFileSync(
+        path.join(root, "scripts/prepare-android-web.js"), "utf8"
+    );
+    const localScripts = [...html.matchAll(/<script\b[^>]*\bsrc=["']([^"']+)["']/gi)]
+        .map((match) => match[1])
+        .filter((source) => !/^(?:[a-z][a-z\d+.-]*:|\/\/|\/)/i.test(source))
+        .map((source) => source.split(/[?#]/, 1)[0]);
+    const preparedAssets = new Map(
+        [...preparation.matchAll(/^\s*\["([^"]+)",\s*"([^"]+)"\],?$/gm)]
+            .map((match) => [match[1], match[2]])
+    );
+
+    assert.ok(localScripts.length > 0, "root app should reference local scripts");
+    for (const source of localScripts) {
+        assert.equal(preparedAssets.get(source), source, `${source} must be copied to www/${source}`);
+        assert.ok(fs.statSync(path.join(root, source)).isFile(), `${source} must exist`);
+    }
+});
+
+test("Android preparation includes the pinned Three.js import-map modules and avatar loader", () => {
+    const preparation = fs.readFileSync(path.join(root, "scripts/prepare-android-web.js"), "utf8");
+    for (const asset of [
+        "assets/mohammad-3d.js",
+        "assets/vendor/three.module.js",
+        "assets/vendor/three.core.js"
+    ]) {
+        assert.ok(preparation.includes(`["${asset}", "${asset}"]`), `${asset} must be copied into www`);
+        assert.ok(fs.statSync(path.join(root, asset)).isFile(), `${asset} must exist`);
+    }
+    const threeModule = fs.readFileSync(path.join(root, "assets/vendor/three.module.js"), "utf8");
+    assert.match(threeModule, /from ['"]\.\/three\.core\.js['"]/);
+    const avatar = fs.readFileSync(path.join(root, "assets/mohammad-3d.js"), "utf8");
+    assert.match(avatar, /robot portrait remains active/i);
 });
 
 test("Android Admin sessions use encrypted Android Keystore storage with a bounded expiry", () => {

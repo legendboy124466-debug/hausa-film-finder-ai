@@ -1,7 +1,7 @@
 const { spawn } = require("node:child_process");
 const { hashGrayPixels } = require("./image");
 
-function extractVideoFingerprints(filePath, startSeconds, durationSeconds, intervalSeconds = 30) {
+function extractVideoFingerprints(filePath, startSeconds, durationSeconds, intervalSeconds = 30, options = {}) {
     if (!Number.isFinite(startSeconds) || startSeconds < 0 ||
         !Number.isFinite(durationSeconds) || durationSeconds <= 0 ||
         !Number.isFinite(intervalSeconds) || intervalSeconds <= 0) {
@@ -9,6 +9,7 @@ function extractVideoFingerprints(filePath, startSeconds, durationSeconds, inter
     }
 
     const ffmpegPath = process.env.FFMPEG_PATH || "ffmpeg";
+    const { signal, timeoutMs = 60000 } = options;
     const samplingInterval = Math.min(intervalSeconds, durationSeconds);
     const args = [
         "-hide_banner", "-loglevel", "error", "-ss", String(startSeconds),
@@ -21,29 +22,51 @@ function extractVideoFingerprints(filePath, startSeconds, durationSeconds, inter
         const child = spawn(ffmpegPath, args, { windowsHide: true });
         const chunks = [];
         let outputLength = 0;
-        let stderr = "";
+        let settled = false;
+        const finish = (error, result) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(timeout);
+            signal?.removeEventListener("abort", abort);
+            if (error) reject(error);
+            else resolve(result);
+        };
+        const abort = () => {
+            const error = new Error("Video sample processing was cancelled.");
+            error.code = "ABORT_ERR";
+            child.kill();
+            finish(error);
+        };
+        const timeout = setTimeout(() => {
+            const error = new Error("Video sample processing took too long.");
+            error.code = "MEDIA_PROCESS_TIMEOUT";
+            child.kill();
+            finish(error);
+        }, timeoutMs);
         child.stdout.on("data", (chunk) => {
             outputLength += chunk.length;
             if (outputLength > 8 * 1024 * 1024) {
                 child.kill();
-                reject(new Error("Video segment frame output exceeded its limit."));
+                const error = new Error("Video segment frame output exceeded its limit.");
+                error.code = "VIDEO_OUTPUT_LIMIT";
+                finish(error);
                 return;
             }
             chunks.push(chunk);
         });
-        child.stderr.on("data", (chunk) => {
-            stderr = (stderr + chunk.toString()).slice(-8000);
-        });
         child.on("error", (error) => {
             if (error.code === "ENOENT") {
-                reject(new Error("FFmpeg is required for video fingerprints. Install FFmpeg and restart the server."));
+                finish(new Error("FFmpeg is required for video fingerprints."));
             } else {
-                reject(error);
+                finish(new Error("FFmpeg could not process the video sample."));
             }
         });
         child.on("close", (code) => {
+            if (settled) return;
             if (code !== 0) {
-                reject(new Error(`FFmpeg could not decode the video segment (${code}): ${stderr.trim()}`));
+                const error = new Error("FFmpeg could not decode the video sample.");
+                error.code = "INVALID_MEDIA";
+                finish(error);
                 return;
             }
             const raw = Buffer.concat(chunks);
@@ -54,8 +77,10 @@ function extractVideoFingerprints(filePath, startSeconds, durationSeconds, inter
                     hash: hashGrayPixels(raw.subarray(offset, offset + 72))
                 });
             }
-            resolve(fingerprints);
+            finish(null, fingerprints);
         });
+        signal?.addEventListener("abort", abort, { once: true });
+        if (signal?.aborted) abort();
     });
 }
 

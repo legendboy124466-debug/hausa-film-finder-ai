@@ -3,7 +3,7 @@ const { promisify } = require("node:util");
 
 const execFileAsync = promisify(execFile);
 
-async function createAudioFingerprint(filePath, lengthSeconds = 120) {
+async function createAudioFingerprint(filePath, lengthSeconds = 120, { signal, timeoutMs = 120000 } = {}) {
     const fpcalcPath = process.env.FPCALC_PATH || "fpcalc";
     let output;
     try {
@@ -12,13 +12,21 @@ async function createAudioFingerprint(filePath, lengthSeconds = 120) {
         ], {
             windowsHide: true,
             maxBuffer: 8 * 1024 * 1024,
-            timeout: 120000
+            timeout: timeoutMs,
+            signal
         }));
     } catch (error) {
         if (error.code === "ENOENT") {
             throw new Error("Chromaprint fpcalc is required for audio fingerprints. Install Chromaprint and restart the server.");
         }
-        throw new Error(`Chromaprint could not process the audio: ${error.message}`);
+        const failure = new Error(error.name === "AbortError"
+            ? "Audio processing was cancelled."
+            : error.killed || error.code === "ETIMEDOUT"
+                ? "Audio processing took too long."
+                : "Chromaprint could not process the audio.");
+        if (error.name === "AbortError") failure.code = "ABORT_ERR";
+        else if (error.killed || error.code === "ETIMEDOUT") failure.code = "MEDIA_PROCESS_TIMEOUT";
+        throw failure;
     }
 
     const duration = Number(output.match(/^DURATION=(.+)$/m)?.[1]);

@@ -7,6 +7,12 @@ const { promisify } = require("node:util");
 const { createAudioFingerprint } = require("../fingerprint/audio");
 const { createImageFingerprintFromFile, hashGrayPixels } = require("../fingerprint/image");
 const { extractVideoFingerprints } = require("../fingerprint/video");
+const {
+    validateSampleDuration,
+    validateImageDimensions,
+    MAX_SAMPLE_IMAGE_PIXELS,
+    MAX_SAMPLE_DURATION_SECONDS
+} = require("./media-validation");
 
 const execFileAsync = promisify(execFile);
 const playbackCopies = new Map();
@@ -128,19 +134,24 @@ async function extractSegmentFingerprints(filePath, startSeconds, durationSecond
     }
 }
 
-async function probeFile(filePath) {
+async function probeFile(filePath, { signal, timeoutMs = 120000 } = {}) {
     const ffprobePath = process.env.FFPROBE_PATH || "ffprobe";
     let stdout;
     try {
         ({ stdout } = await execFileAsync(ffprobePath, [
             "-v", "error", "-show_entries", "format=duration:stream=codec_type,codec_name",
             "-of", "json", filePath
-        ], { windowsHide: true, maxBuffer: 1024 * 1024, timeout: 120000 }));
+        ], { windowsHide: true, maxBuffer: 1024 * 1024, timeout: timeoutMs, signal }));
     } catch (error) {
         if (error.code === "ENOENT") {
             throw new Error("FFprobe is required to inspect uploaded media. Install FFmpeg (including FFprobe) and restart the server.");
         }
-        throw new Error(`FFprobe could not inspect the uploaded media: ${error.message}`);
+        const failure = new Error(error.killed || error.code === "ETIMEDOUT"
+            ? "Media validation took too long."
+            : "FFprobe could not inspect the uploaded media.");
+        if (error.killed || error.code === "ETIMEDOUT") failure.code = "MEDIA_PROBE_TIMEOUT";
+        else if (error.name === "AbortError") failure.code = "ABORT_ERR";
+        throw failure;
     }
 
     let metadata;
@@ -162,14 +173,126 @@ async function probeFile(filePath) {
     };
 }
 
-async function probeMedia(filePath) {
-    const metadata = await probeFile(filePath);
+async function probeImage(filePath, { signal, timeoutMs = 20000 } = {}) {
+    let handle;
+    let header;
+    try {
+        handle = await fs.open(filePath, "r");
+        header = Buffer.alloc(12);
+        const { bytesRead } = await handle.read(header, 0, header.length, 0);
+        header = header.subarray(0, bytesRead);
+    } finally {
+        await handle?.close();
+    }
+    let mimeType = null;
+    if (header.length >= 3 && header[0] === 0xff && header[1] === 0xd8 && header[2] === 0xff) {
+        mimeType = "image/jpeg";
+    } else if (header.length >= 8 && header.subarray(0, 8).equals(
+        Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+    )) {
+        mimeType = "image/png";
+    } else if (header.length >= 12 && header.toString("ascii", 0, 4) === "RIFF" &&
+        header.toString("ascii", 8, 12) === "WEBP") {
+        mimeType = "image/webp";
+    } else if (header.length >= 2 && header.toString("ascii", 0, 2) === "BM") {
+        mimeType = "image/bmp";
+    }
+    if (!mimeType) {
+        const error = new Error("The uploaded file is not a supported image.");
+        error.code = "INVALID_IMAGE";
+        throw error;
+    }
+
+    let stdout;
+    try {
+        ({ stdout } = await execFileAsync(process.env.FFPROBE_PATH || "ffprobe", [
+            "-v", "error", "-max_pixels", String(MAX_SAMPLE_IMAGE_PIXELS),
+            "-select_streams", "v:0", "-show_entries", "stream=width,height",
+            "-of", "json", filePath
+        ], { windowsHide: true, maxBuffer: 1024 * 1024, timeout: timeoutMs, signal }));
+    } catch (error) {
+        if (error.name === "AbortError") {
+            const aborted = new Error("Image validation was cancelled.");
+            aborted.code = "ABORT_ERR";
+            throw aborted;
+        }
+        if (error.killed || error.code === "ETIMEDOUT") {
+            const timeout = new Error("Image validation took too long.");
+            timeout.code = "MEDIA_PROBE_TIMEOUT";
+            throw timeout;
+        }
+        if (error.code === "ENOENT") throw new Error("FFprobe is required to validate uploaded images.");
+        const invalid = new Error("The uploaded file is not a valid image.");
+        invalid.code = "INVALID_IMAGE";
+        throw invalid;
+    }
+    let metadata;
+    try {
+        metadata = JSON.parse(stdout);
+    } catch {
+        const invalid = new Error("FFprobe returned invalid image metadata.");
+        invalid.code = "INVALID_IMAGE";
+        throw invalid;
+    }
+    const width = Number(metadata.streams?.[0]?.width);
+    const height = Number(metadata.streams?.[0]?.height);
+    return { mimeType, ...validateImageDimensions(width, height) };
+}
+
+async function generateMoviePoster(videoPath, posterPath, durationSeconds) {
+    if (typeof videoPath !== "string" || !videoPath.trim()) {
+        throw new TypeError("A valid video path is required.");
+    }
+    if (typeof posterPath !== "string" || !posterPath.trim()) {
+        throw new TypeError("A valid poster destination is required.");
+    }
+    const media = Number.isFinite(durationSeconds) && durationSeconds > 0
+        ? { duration: durationSeconds }
+        : await probeMedia(videoPath);
+    const seekSeconds = Math.max(0, Math.min(media.duration * 0.1, media.duration - 0.5));
+    const ffmpegPath = process.env.FFMPEG_PATH || "ffmpeg";
+    await fs.mkdir(path.dirname(posterPath), { recursive: true });
+    try {
+        await execFileAsync(ffmpegPath, [
+            "-hide_banner", "-loglevel", "error", "-y",
+            "-ss", String(seekSeconds),
+            "-i", videoPath,
+            "-map", "0:v:0",
+            "-frames:v", "1",
+            "-vf", "scale=640:640:force_original_aspect_ratio=decrease",
+            "-q:v", "3",
+            posterPath
+        ], {
+            windowsHide: true,
+            maxBuffer: 1024 * 1024,
+            timeout: 120000
+        });
+        const stat = await fs.stat(posterPath);
+        if (!stat.isFile() || stat.size < 100) {
+            throw new Error("FFmpeg returned an empty or invalid poster image.");
+        }
+        return {
+            posterPath,
+            seekSeconds,
+            sizeBytes: stat.size
+        };
+    } catch (error) {
+        await fs.rm(posterPath, { force: true }).catch(() => {});
+        if (error.code === "ENOENT") {
+            throw new Error("FFmpeg is required to generate movie posters. Install FFmpeg and restart the server.");
+        }
+        throw new Error(`Could not generate movie poster: ${error.message}`);
+    }
+}
+
+async function probeMedia(filePath, options) {
+    const metadata = await probeFile(filePath, options);
     if (!metadata.hasVideo) throw new Error("The uploaded movie must contain a video stream.");
     return metadata;
 }
 
-async function probeAudio(filePath) {
-    const metadata = await probeFile(filePath);
+async function probeAudio(filePath, options) {
+    const metadata = await probeFile(filePath, options);
     if (!metadata.hasAudio) throw new Error("The uploaded audio sample does not contain an audio stream.");
     return metadata;
 }
@@ -210,15 +333,16 @@ async function extractAudioFingerprints(filePath, startSeconds, durationSeconds)
     }
 }
 
-async function createSampleFingerprints(filePath, mediaInfo) {
+async function createSampleFingerprints(filePath, mediaInfo, options = {}) {
     const visual = await extractVideoFingerprints(
         filePath,
         0,
         mediaInfo.duration,
-        Math.max(2, Math.floor(mediaInfo.duration / 8))
+        Math.max(2, Math.floor(mediaInfo.duration / 8)),
+        options
     );
     let audio = null;
-    if (mediaInfo.hasAudio) audio = await createAudioFingerprint(filePath, 120);
+    if (mediaInfo.hasAudio) audio = await createAudioFingerprint(filePath, 120, options);
     return { visual, audio };
 }
 
@@ -296,10 +420,16 @@ async function ensureChromePlayback(filePath) {
 module.exports = {
     probeMedia,
     probeAudio,
+    probeImage,
+    validateSampleDuration,
+    validateImageDimensions,
+    MAX_SAMPLE_IMAGE_PIXELS,
+    MAX_SAMPLE_DURATION_SECONDS,
     extractAudioFingerprints,
     extractSegmentFingerprints,
     audioWindowForSegment,
     createImageFingerprintFromFile,
     createSampleFingerprints,
+    generateMoviePoster,
     ensureChromePlayback
 };

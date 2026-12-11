@@ -6,14 +6,37 @@ const { splitDuration } = require("./segments");
 const activeJobs = new Set();
 const queue = [];
 let draining = false;
+let acceptingJobs = true;
+
+function stopAcceptingJobs() {
+    acceptingJobs = false;
+    queue.length = 0;
+    const now = new Date().toISOString();
+    for (const jobId of activeJobs) {
+        database.prepare(`UPDATE processing_jobs SET pause_requested=1,
+            processing_stage=CASE WHEN pause_requested=1 THEN processing_stage ELSE 'shutdown requested' END, updated_at=?
+            WHERE id=? AND status='processing'`).run(now, jobId);
+    }
+}
+
+function waitForIdle(timeoutMs = 20000) {
+    const deadline = Date.now() + timeoutMs;
+    return new Promise((resolve) => {
+        const check = () => {
+            if (!activeJobs.size || Date.now() >= deadline) return resolve(activeJobs.size === 0);
+            setTimeout(check, 25).unref?.();
+        };
+        check();
+    });
+}
 
 function getMaxConcurrentJobs() {
     const configured = Number(process.env.FINGERPRINT_MAX_CONCURRENT_JOBS || 1);
-    return Number.isInteger(configured) ? Math.min(2, Math.max(1, configured)) : 1;
+    return Number.isInteger(configured) ? Math.min(3, Math.max(1, configured)) : 1;
 }
 
 function enqueueJob(jobId) {
-    if (!jobId || activeJobs.has(jobId) || queue.includes(jobId)) return;
+    if (!acceptingJobs || !jobId || activeJobs.has(jobId) || queue.includes(jobId)) return;
     queue.push(jobId);
     drainQueue();
 }
@@ -104,7 +127,11 @@ function claimJob(jobId) {
     database.exec("BEGIN IMMEDIATE");
     try {
         const job = database.prepare(`
-            SELECT * FROM processing_jobs WHERE id = ? AND status = 'waiting'
+            SELECT pj.* FROM processing_jobs pj
+            JOIN movies m ON m.id = pj.movie_id
+            WHERE pj.id = ? AND pj.status = 'waiting'
+                AND m.permission_confirmed = 1
+                AND m.review_status = 'approved'
         `).get(jobId);
         if (!job) {
             database.exec("ROLLBACK");
@@ -199,9 +226,10 @@ async function processJob(jobId) {
         `).all(movie.id);
 
         for (const segment of pending) {
-            const latestJob = database.prepare("SELECT pause_requested FROM processing_jobs WHERE id = ?").get(jobId);
+            const latestJob = database.prepare("SELECT pause_requested,processing_stage FROM processing_jobs WHERE id = ?").get(jobId);
             if (!latestJob || latestJob.pause_requested) {
-                updateJobCounts(jobId, movie.id, "paused", null, "paused");
+                const shutdownPause = latestJob?.processing_stage === "shutdown requested";
+                updateJobCounts(jobId, movie.id, "paused", null, shutdownPause ? "shutdown paused" : "paused");
                 return;
             }
 
@@ -353,6 +381,7 @@ function retryJob(jobId) {
 }
 
 function resumeInterruptedJobs() {
+    if (!acceptingJobs) return;
     const now = new Date().toISOString();
     database.exec("BEGIN IMMEDIATE");
     try {
@@ -360,21 +389,32 @@ function resumeInterruptedJobs() {
             UPDATE segments SET status = 'waiting', updated_at = ?
             WHERE status = 'processing'
         `).run(now);
-        database.prepare(`
-            UPDATE processing_jobs SET status = 'waiting', processing_stage = 'pending',
-                pause_requested = 0, updated_at = ? WHERE status = 'processing'
-        `).run(now);
+        database.prepare(`UPDATE processing_jobs SET status='paused',processing_stage='paused',updated_at=?
+            WHERE status='processing' AND pause_requested=1 AND processing_stage!='shutdown requested'`).run(now);
+        database.prepare(`UPDATE processing_jobs SET status='waiting',processing_stage='pending',
+            pause_requested=0,updated_at=? WHERE status='processing' AND
+            (pause_requested=0 OR processing_stage='shutdown requested')`).run(now);
+        database.prepare(`UPDATE processing_jobs SET status='waiting',processing_stage='pending',
+            pause_requested=0,updated_at=? WHERE status='paused' AND processing_stage='shutdown paused'`).run(now);
         database.exec("COMMIT");
     } catch (error) {
         database.exec("ROLLBACK");
         throw error;
     }
-    const waiting = database.prepare("SELECT id FROM processing_jobs WHERE status = 'waiting'").all();
+    const waiting = database.prepare(`
+        SELECT pj.id FROM processing_jobs pj
+        JOIN movies m ON m.id = pj.movie_id
+        WHERE pj.status = 'waiting'
+            AND m.permission_confirmed = 1
+            AND m.review_status = 'approved'
+    `).all();
     for (const job of waiting) enqueueJob(job.id);
 }
 
 module.exports = {
     enqueueJob,
+    stopAcceptingJobs,
+    waitForIdle,
     resumeInterruptedJobs,
     processJob,
     retryJob,

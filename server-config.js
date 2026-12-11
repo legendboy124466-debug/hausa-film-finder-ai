@@ -1,5 +1,6 @@
 (() => {
     const storageKey = "hf-backend-url";
+    const defaultServerUrl = "https://hausa-film-finder-ai.onrender.com";
     const settings = document.getElementById("serverSettingsForm");
     const input = settings?.elements.backendUrl;
     const message = document.getElementById("serverSettingsStatus");
@@ -14,6 +15,7 @@
     function currentServerUrl() {
         const saved = savedServerUrl();
         if (saved) return saved;
+        if (nativeApp) return defaultServerUrl;
         if (!nativeApp && ["http:", "https:"].includes(window.location.protocol)) {
             return window.location.origin;
         }

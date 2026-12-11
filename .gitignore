@@ -60,3 +60,41 @@ backup-*/
 
 # Timestamped backup files
 *.bak.*
+# Local Python environments
+.venv/
+.venv-tts/
+tts-package-inspect/
+
+# CINEORA local-only files and build artifacts
+/models/
+/backup/
+/build-backups/
+/recognition-diagnostic/
+/CINEORA-encoding-safety-*/
+*.apk
+*.aab
+*.zip
+
+# Local audit reports
+/CINEORA-CORE-AUDIT.txt
+/CINEORA-FULL-PROJECT-AUDIT.txt
+/CINEORA-SCHEMA-AUDIT.txt
+/CINEORA_ADMIN_FULL_AUDIT.txt
+/CINEORA_IMPLEMENTATION_REPORT.md
+
+# Third-party Whisper source checkout
+/tools/whisper.cpp/
+
+# Local workspace files
+*.code-workspace
+
+# CINEORA local backups and temporary test files
+*.before-*
+*-before-*
+*.backup*
+*.broken-backup
+/app-backup-test.js
+/database-audit-temp.js
+/merlin-sampled-*.png
+/merlin-test-frame*.jpg
+/mohammad-ai-*-test.wav

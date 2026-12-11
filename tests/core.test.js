@@ -11,6 +11,8 @@ process.env.DATABASE_PATH = path.join(temporaryDirectory, "test.sqlite");
 process.env.MOVIE_UPLOAD_DIR = path.join(temporaryDirectory, "movies");
 process.env.POSTER_UPLOAD_DIR = path.join(temporaryDirectory, "posters");
 process.env.MERLIN_UPLOAD_DIR = path.join(temporaryDirectory, "merlin");
+process.env.SOCIAL_UPLOAD_DIR = path.join(temporaryDirectory, "social");
+process.env.SAMPLE_UPLOAD_DIR = path.join(temporaryDirectory, "samples");
 process.env.ADMIN_USERNAME = "test-admin";
 process.env.ADMIN_PASSWORD = "test-password-that-is-long-enough";
 process.env.SESSION_SECRET = crypto.randomBytes(32).toString("hex");
@@ -33,7 +35,7 @@ try {
     process.loadEnvFile = originalLoadEnvFile;
 }
 const { database } = require("../backend/database");
-const { audioMatch, AUDIO_THRESHOLD, result } = require("../backend/matching");
+const { audioMatch, visualVideoMatch, imageMatchDetails, AUDIO_THRESHOLD, result } = require("../backend/matching");
 const {
     verifyFingerprints,
     retryJob,
@@ -317,7 +319,56 @@ test("identifies a matching image and returns its stored timestamp", async () =>
     }
 });
 
-test("identifies a matching short video and returns its approximate timestamp", async () => {
+test("movie identification excludes permissioned but unapproved fingerprint records", async () => {
+    const movieId = crypto.randomUUID();
+    const now = new Date().toISOString();
+    database.prepare(`
+        INSERT INTO movies (id, title, original_title, studio, permission_confirmed, review_status, created_at, updated_at)
+        VALUES (?, ?, ?, ?, 1, 'pending', ?, ?)
+    `).run(movieId, "Pending Review Fixture", "Pending Review Fixture", "Test Studio", now, now);
+    try {
+        const hash = await createImageFingerprintFromFile(sampleImagePath);
+        insertIdentificationFingerprint(movieId, "image", 0, hash);
+        const response = await postIdentificationFile("image", sampleImagePath, "image/jpeg", "sample.jpg");
+        assert.equal(response.status, 200);
+        const body = await response.json();
+        assert.equal(body.identified, false);
+    } finally {
+        removeIdentificationMovie(movieId);
+    }
+});
+
+test("recognizes a unique image as belonging to one movie", async () => {
+    const movieId = crypto.randomUUID();
+    insertAuthorizedIdentificationMovie(movieId, "Unique Image Fixture");
+    try {
+        const hash = await createImageFingerprintFromFile(sampleImagePath);
+        insertIdentificationFingerprint(movieId, "image", 123, hash);
+        const details = imageMatchDetails(hash);
+        assert.equal(details.shared, false);
+        assert.equal(details.candidate.movie.title, "Unique Image Fixture");
+    } finally {
+        removeIdentificationMovie(movieId);
+    }
+});
+test("detects shared promotional images across different movies", async () => {
+    const firstMovieId = crypto.randomUUID();
+    const secondMovieId = crypto.randomUUID();
+    insertAuthorizedIdentificationMovie(firstMovieId, "Shared Promo Movie One");
+    insertAuthorizedIdentificationMovie(secondMovieId, "Shared Promo Movie Two");
+    try {
+        const hash = await createImageFingerprintFromFile(sampleImagePath);
+        insertIdentificationFingerprint(firstMovieId, "image", 120, hash);
+        insertIdentificationFingerprint(secondMovieId, "image", 120, hash);
+        const details = imageMatchDetails(hash);
+        assert.equal(details.shared, true);
+        assert.equal(details.candidate, null);
+        assert.ok(details.candidates.length >= 2);
+    } finally {
+        removeIdentificationMovie(firstMovieId);
+        removeIdentificationMovie(secondMovieId);
+    }
+});test("identifies a matching short video and returns its approximate timestamp", async () => {
     const movieId = crypto.randomUUID();
     insertAuthorizedIdentificationMovie(movieId, "Video Fixture Match");
     try {
@@ -341,6 +392,97 @@ test("identifies a matching short video and returns its approximate timestamp", 
     }
 });
 
+test("matches a short video clip from the middle of a full movie using temporal alignment", () => {
+    const movieId = crypto.randomUUID();
+    insertAuthorizedIdentificationMovie(movieId, "Middle Movie Match");
+    try {
+        const hashes = [
+            "0000000000000000",
+            "1111111111111111",
+            "2222222222222222",
+            "3333333333333333"
+        ];
+        const frames = hashes.map((hash, index) => ({
+            offsetSeconds: index * 15,
+            hash
+        }));
+        for (const [index, hash] of hashes.entries()) {
+            insertIdentificationFingerprint(
+                movieId,
+                "image",
+                600 + index * 15,
+                hash
+            );
+        }
+        const candidate = visualVideoMatch(frames);
+        assert.ok(candidate);
+        assert.equal(candidate.movie.id, movieId);
+        assert.equal(candidate.timestampSeconds, 600);
+        assert.equal(candidate.modality, "video");
+        assert.ok(candidate.score >= 0.78);
+    } finally {
+        removeIdentificationMovie(movieId);
+    }
+});
+test("matches a short video clip near the end of a full movie", () => {
+    const movieId = crypto.randomUUID();
+    insertAuthorizedIdentificationMovie(movieId, "Ending Movie Match");
+    try {
+        const hashes = [
+            "0000000000000000",
+            "1111111111111111",
+            "2222222222222222",
+            "3333333333333333"
+        ];
+        const frames = hashes.map((hash, index) => ({
+            offsetSeconds: index * 15,
+            hash
+        }));
+        for (const [index, hash] of hashes.entries()) {
+            insertIdentificationFingerprint(
+                movieId,
+                "image",
+                5400 + index * 15,
+                hash
+            );
+        }
+        const candidate = visualVideoMatch(frames);
+        assert.ok(candidate);
+        assert.equal(candidate.movie.id, movieId);
+        assert.equal(candidate.timestampSeconds, 5400);
+        assert.ok(candidate.score >= 0.78);
+    } finally {
+        removeIdentificationMovie(movieId);
+    }
+});
+test("rejects video frames whose matching timestamps are temporally scattered", () => {
+    const movieId = crypto.randomUUID();
+    insertAuthorizedIdentificationMovie(movieId, "Scattered Movie Match");
+    try {
+        const hashes = [
+            "0000000000000000",
+            "1111111111111111",
+            "2222222222222222",
+            "3333333333333333"
+        ];
+        const frames = hashes.map((hash, index) => ({
+            offsetSeconds: index * 15,
+            hash
+        }));
+        const scatteredTimestamps = [100, 500, 900, 1300];
+        for (const [index, hash] of hashes.entries()) {
+            insertIdentificationFingerprint(
+                movieId,
+                "image",
+                scatteredTimestamps[index],
+                hash
+            );
+        }
+        assert.equal(visualVideoMatch(frames), null);
+    } finally {
+        removeIdentificationMovie(movieId);
+    }
+});
 test("identifies matching audio and rejects unsupported or invalid samples", async () => {
     const movieId = crypto.randomUUID();
     insertAuthorizedIdentificationMovie(movieId, "Audio Fixture Match");
@@ -432,6 +574,13 @@ test("protects admin routes, authenticates securely, and requires explicit permi
         body: JSON.stringify({ permissionConfirmed: true })
     });
     assert.equal(approval.status, 200);
+
+    const approvedMovie = database.prepare("SELECT permission_confirmed, review_status, reviewed_by, reviewed_at FROM movies WHERE id = ?").get("legacy-1");
+    assert.equal(approvedMovie.permission_confirmed, 1);
+    assert.equal(approvedMovie.review_status, "approved");
+    assert.equal(approvedMovie.reviewed_by, process.env.ADMIN_USERNAME);
+    assert.ok(approvedMovie.reviewed_at);
+    assert.ok(Number.isNaN(Date.parse(approvedMovie.reviewed_at)) === false);
 
     const catalog = await fetch(`${baseUrl}/api/movies`);
     const movies = (await catalog.json()).movies;
@@ -622,7 +771,7 @@ test("extracts valid audio and visual fingerprints from a short final segment", 
 test("processes queued retries once, preserves completed segments, and verifies recovery", async () => {
     assert.equal(getMaxConcurrentJobs(), 1);
     process.env.FINGERPRINT_MAX_CONCURRENT_JOBS = "8";
-    assert.equal(getMaxConcurrentJobs(), 2, "the configurable worker limit must stay capped at two jobs");
+    assert.equal(getMaxConcurrentJobs(), 3, "the configurable worker limit must stay capped at three jobs");
     process.env.FINGERPRINT_MAX_CONCURRENT_JOBS = "1";
     const media = await probeMedia(audioSampleVideoPath);
     const now = new Date().toISOString();
@@ -630,10 +779,10 @@ test("processes queued retries once, preserves completed segments, and verifies 
         const movieId = crypto.randomUUID();
         const jobId = crypto.randomUUID();
         database.prepare(`
-            INSERT INTO movies (id,title,original_title,studio,movie_path,duration_seconds,has_audio,created_at,updated_at)
-            VALUES (?,?,?,?,?,?,?,?,?)
+            INSERT INTO movies (id,title,original_title,studio,movie_path,duration_seconds,has_audio,permission_confirmed,created_at,updated_at)
+            VALUES (?,?,?,?,?,?,?,?,?,?)
         `).run(movieId, title, title, "Processor Test Studio", audioSampleVideoPath,
-            media.duration, 1, now, now);
+            media.duration, 1, 1, now, now);
         database.prepare(`
             INSERT INTO processing_jobs (id,movie_id,status,total_segments,completed_segments,failed_segments,created_at,updated_at)
             VALUES (?,?,?,1,?,?,?,?)
@@ -687,7 +836,51 @@ test("processes queued retries once, preserves completed segments, and verifies 
     database.prepare("DELETE FROM movies WHERE id IN (?,?)").run(recovered.movieId, failed.movieId);
 });
 
-test("extracts video-only segments without requiring an audio fingerprint", async () => {
+test("does not queue fingerprint processing for movies awaiting admin approval", () => {
+    const movieId = crypto.randomUUID();
+    const jobId = crypto.randomUUID();
+    const now = new Date().toISOString();
+    database.prepare(`
+        INSERT INTO movies (
+            id,title,original_title,studio,movie_path,duration_seconds,
+            has_audio,permission_confirmed,review_status,created_at,updated_at
+        )
+        VALUES (?,?,?,?,?,?,?,?,?,?,?)
+    `).run(
+        movieId,
+        "Pending approval test movie",
+        "Pending approval test movie",
+        "Pending Test Studio",
+        audioSampleVideoPath,
+        10,
+        1,
+        0,
+        "pending",
+        now,
+        now
+    );
+    database.prepare(`
+        INSERT INTO processing_jobs (
+            id,movie_id,status,total_segments,completed_segments,failed_segments,created_at,updated_at
+        )
+        VALUES (?,?, 'waiting',1,0,0,?,?)
+    `).run(jobId, movieId, now, now);
+    resumeInterruptedJobs();
+    const job = database.prepare(`
+        SELECT status FROM processing_jobs WHERE id=?
+    `).get(jobId);
+    assert.equal(job.status, "waiting");
+    assert.equal(
+        database.prepare("SELECT COUNT(*) AS count FROM fingerprints WHERE movie_id=?").get(movieId).count,
+        0
+    );
+    assert.equal(
+        database.prepare("SELECT COUNT(*) AS count FROM segments WHERE movie_id=?").get(movieId).count,
+        0
+    );
+    database.prepare("DELETE FROM processing_jobs WHERE id=?").run(jobId);
+    database.prepare("DELETE FROM movies WHERE id=?").run(movieId);
+});test("extracts video-only segments without requiring an audio fingerprint", async () => {
     const silentPath = path.join(temporaryDirectory, "silent-video.mp4");
     execFileSync(process.env.FFMPEG_PATH || "ffmpeg", [
         "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
@@ -958,6 +1151,123 @@ test("provides ten protected Merlin slots with upload, poster, range playback, r
     })).status, 404);
 });
 
+test("legacy account auth protects origins and rate-limits login", async () => {
+    const rejectedLogin = await fetch(`${baseUrl}/api/account/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: "https://attacker.example" },
+        body: JSON.stringify({})
+    });
+    assert.equal(rejectedLogin.status, 403);
+
+    const rejectedRegistration = await fetch(`${baseUrl}/api/account/register`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: "https://attacker.example" },
+        body: JSON.stringify({})
+    });
+    assert.equal(rejectedRegistration.status, 403);
+
+    for (let attempt = 0; attempt < 8; attempt += 1) {
+        const response = await fetch(`${baseUrl}/api/account/login`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Origin: baseUrl },
+            body: JSON.stringify({})
+        });
+        assert.equal(response.status, 400);
+        assert.equal(Object.hasOwn(await response.json(), "sessionId"), false);
+    }
+    const limited = await fetch(`${baseUrl}/api/account/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: baseUrl },
+        body: JSON.stringify({})
+    });
+    assert.equal(limited.status, 429);
+});
+
+test("social registration enforces the 12-character boundary and logout revokes a copied token", async () => {
+    const register = (password, phoneNumber) => fetch(`${baseUrl}/api/social/register`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: baseUrl },
+        body: JSON.stringify({ phoneNumber, fullName: "Password Boundary", password, confirmPassword: password })
+    });
+    const tooShort = await register("a".repeat(11), "+234 809 876 5432");
+    assert.equal(tooShort.status, 400);
+    assert.match((await tooShort.json()).error, /12/);
+
+    const accepted = await register("a".repeat(12), "+234 809 876 5432");
+    assert.equal(accepted.status, 201);
+    const account = (await accepted.json()).user;
+
+    const legacyId = crypto.randomUUID();
+    const legacyPhone = "+2348098765433";
+    const legacyPassword = "old-pass";
+    const salt = crypto.randomBytes(16);
+    const hash = crypto.scryptSync(legacyPassword, salt, 64).toString("hex");
+    const timestamp = new Date().toISOString();
+    database.prepare(`INSERT INTO users
+        (id, username, phone_number, password_hash, password_salt, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)`)
+        .run(legacyId, "user_098765433", legacyPhone, hash, salt.toString("hex"), timestamp, timestamp);
+    database.prepare("INSERT INTO profiles (user_id, full_name, updated_at) VALUES (?, ?, ?)")
+        .run(legacyId, "Existing Short Password", timestamp);
+    const existingAccountLogin = await fetch(`${baseUrl}/api/social/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: baseUrl },
+        body: JSON.stringify({ phoneNumber: legacyPhone, password: legacyPassword })
+    });
+    assert.equal(existingAccountLogin.status, 200);
+
+    const login = await fetch(`${baseUrl}/api/social/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: baseUrl },
+        body: JSON.stringify({ phoneNumber: account.username, password: "a".repeat(12) })
+    });
+    assert.equal(login.status, 200);
+    const copiedCookie = login.headers.get("set-cookie").split(";")[0];
+    const beforeLogout = await fetch(`${baseUrl}/api/social/feed`, { headers: { Cookie: copiedCookie } });
+    assert.equal(beforeLogout.status, 200);
+
+    const secondLogin = await fetch(`${baseUrl}/api/social/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Origin: baseUrl },
+        body: JSON.stringify({ phoneNumber: account.username, password: "a".repeat(12) })
+    });
+    assert.equal(secondLogin.status, 200);
+    const secondCookie = secondLogin.headers.get("set-cookie").split(";")[0];
+
+    const logout = await fetch(`${baseUrl}/api/social/logout`, {
+        method: "POST",
+        headers: { Cookie: copiedCookie, Origin: baseUrl }
+    });
+    assert.equal(logout.status, 200);
+    const copiedTokenAfterLogout = await fetch(`${baseUrl}/api/social/feed`, {
+        headers: { Cookie: copiedCookie }
+    });
+    assert.equal(copiedTokenAfterLogout.status, 401);
+    const otherDeviceSession = await fetch(`${baseUrl}/api/social/feed`, {
+        headers: { Cookie: secondCookie }
+    });
+    assert.equal(otherDeviceSession.status, 200);
+
+    const legacyPayload = Buffer.from(JSON.stringify({
+        id: account.id,
+        version: 0,
+        expiresAt: Date.now() + 60_000
+    })).toString("base64url");
+    const legacySignature = crypto.createHmac("sha256", process.env.SESSION_SECRET)
+        .update(legacyPayload).digest("base64url");
+    const legacyCookie = `hf_user=${legacyPayload}.${legacySignature}`;
+    assert.equal((await fetch(`${baseUrl}/api/social/feed`, {
+        headers: { Cookie: legacyCookie }
+    })).status, 200);
+    assert.equal((await fetch(`${baseUrl}/api/social/logout`, {
+        method: "POST",
+        headers: { Cookie: legacyCookie, Origin: baseUrl }
+    })).status, 200);
+    assert.equal((await fetch(`${baseUrl}/api/social/feed`, {
+        headers: { Cookie: legacyCookie }
+    })).status, 401);
+});
+
 test("supports social registration, login, account, feed, and admin user review", async () => {
     const firstPassword = "social-test-password-1";
     const firstRegistration = await fetch(`${baseUrl}/api/social/register`, {
@@ -1012,7 +1322,19 @@ test("supports social registration, login, account, feed, and admin user review"
         headers: { Cookie: firstCookie }
     });
     assert.equal(search.status, 200);
-    assert.ok((await search.json()).users.some((user) => user.fullName === "Social Test Two"));
+    const searchPayload = await search.json();
+    const searchedUser = searchPayload.users.find((user) => user.fullName === "Social Test Two");
+    assert.ok(searchedUser);
+    assert.equal(Object.hasOwn(searchedUser, "phone_number"), false);
+    assert.equal(Object.hasOwn(searchedUser, "phoneNumber"), false);
+
+    const publicProfileResponse = await fetch(`${baseUrl}/api/social/users/${encodeURIComponent(searchedUser.username)}`, {
+        headers: { Cookie: firstCookie }
+    });
+    assert.equal(publicProfileResponse.status, 200);
+    const publicProfile = (await publicProfileResponse.json()).profile;
+    assert.equal(Object.hasOwn(publicProfile, "phone_number"), false);
+    assert.equal(Object.hasOwn(publicProfile, "phoneNumber"), false);
 
     const post = await fetch(`${baseUrl}/api/social/posts`, {
         method: "POST",
@@ -1020,6 +1342,113 @@ test("supports social registration, login, account, feed, and admin user review"
         body: JSON.stringify({ content: "Social route integration test" })
     });
     assert.equal(post.status, 201);
+    const postPayload = await post.json();
+    const postId = postPayload.post.id;
+
+    const unauthorizedAnalytics = await fetch(`${baseUrl}/api/social/creator/analytics`);
+    assert.equal(unauthorizedAnalytics.status, 401);
+    const deniedBoost = await fetch(`${baseUrl}/api/admin/social/posts/${encodeURIComponent(postId)}/boost`, {
+        method: "POST", headers: { Cookie: firstCookie, "Content-Type": "application/json" },
+        body: JSON.stringify({ amount: 500, note: "test" })
+    });
+    assert.equal(deniedBoost.status, 401);
+
+    const imageForm = new FormData();
+    imageForm.append("content", "Image post for creator analytics");
+    imageForm.append("attachment", new Blob([fs.readFileSync(sampleImagePath)], { type: "image/jpeg" }), "creator.jpg");
+    const imagePostResponse = await fetch(`${baseUrl}/api/social/posts`, { method: "POST", headers: { Cookie: firstCookie }, body: imageForm });
+    assert.equal(imagePostResponse.status, 201);
+    const imagePost = (await imagePostResponse.json()).post;
+
+    const videoForm = new FormData();
+    videoForm.append("content", "Video post for creator analytics");
+    videoForm.append("attachment", new Blob([fs.readFileSync(sampleVideoPath)], { type: "video/mp4" }), "creator-video.mp4");
+    const videoPostResponse = await fetch(`${baseUrl}/api/social/posts`, { method: "POST", headers: { Cookie: firstCookie }, body: videoForm });
+    assert.equal(videoPostResponse.status, 201);
+    const videoPost = (await videoPostResponse.json()).post;
+    const videoDownload = await fetch(`${baseUrl}/api/social/media/${encodeURIComponent(videoPost.attachmentMediaId)}?download=1`, {
+        headers: { Cookie: secondCookie }
+    });
+    assert.equal(videoDownload.status, 200);
+    assert.equal(videoDownload.headers.get("content-type"), "video/mp4");
+    assert.match(videoDownload.headers.get("content-disposition"), /^attachment; filename="[A-Za-z0-9-]+\.mp4"$/);
+    const videoPreview = await fetch(`${baseUrl}/api/social/media/${encodeURIComponent(videoPost.attachmentMediaId)}`, {
+        headers: { Cookie: secondCookie }
+    });
+    assert.equal(videoPreview.status, 200);
+    assert.equal(videoPreview.headers.get("content-disposition"), "inline");
+    const deniedVideoDownload = await fetch(`${baseUrl}/api/social/media/${encodeURIComponent(videoPost.attachmentMediaId)}?download=1`);
+    assert.equal(deniedVideoDownload.status, 401);
+    const userMediaAccess = await fetch(`${baseUrl}/api/admin/social/media/${encodeURIComponent(imagePost.attachmentMediaId)}`, { headers: { Cookie: firstCookie } });
+    assert.equal(userMediaAccess.status, 401);
+    const adminMediaAccess = await fetch(`${baseUrl}/api/admin/social/media/${encodeURIComponent(imagePost.attachmentMediaId)}`, { headers: { Cookie: adminCookie } });
+    assert.equal(adminMediaAccess.status, 200);
+    assert.equal(adminMediaAccess.headers.get("content-type"), "image/jpeg");
+
+    for (const id of [imagePost.id, videoPost.id]) {
+        const viewStart = await fetch(`${baseUrl}/api/social/posts/${encodeURIComponent(id)}/view`, {
+            method: "POST", headers: { Cookie: secondCookie, "Content-Type": "application/json" },
+            body: JSON.stringify({ phase: "start" })
+        });
+        assert.equal(viewStart.status, 202);
+        await new Promise((resolve) => setTimeout(resolve, 2100));
+        const imageView = await fetch(`${baseUrl}/api/social/posts/${encodeURIComponent(id)}/view`, {
+            method: "POST", headers: { Cookie: secondCookie, "Content-Type": "application/json" },
+            body: JSON.stringify({ phase: "complete" })
+        });
+        assert.equal(imageView.status, 201);
+        assert.deepEqual(await imageView.json(), { counted: true });
+        const repeatedStart = await fetch(`${baseUrl}/api/social/posts/${encodeURIComponent(id)}/view`, {
+            method: "POST", headers: { Cookie: secondCookie, "Content-Type": "application/json" },
+            body: JSON.stringify({ phase: "start" })
+        });
+        assert.equal(repeatedStart.status, 202);
+        await new Promise((resolve) => setTimeout(resolve, 2100));
+        const repeatedView = await fetch(`${baseUrl}/api/social/posts/${encodeURIComponent(id)}/view`, {
+            method: "POST", headers: { Cookie: secondCookie, "Content-Type": "application/json" },
+            body: JSON.stringify({ phase: "complete" })
+        });
+        assert.equal(repeatedView.status, 200);
+        assert.deepEqual(await repeatedView.json(), { counted: false, reason: "already-counted" });
+    }
+    const invalidView = await fetch(`${baseUrl}/api/social/posts/${encodeURIComponent(postId)}/view`, {
+        method: "POST", headers: { Cookie: secondCookie, "Content-Type": "application/json" },
+        body: JSON.stringify({ phase: "complete" })
+    });
+    assert.equal(invalidView.status, 400);
+    const creatorView = await fetch(`${baseUrl}/api/social/posts/${encodeURIComponent(postId)}/view`, {
+        method: "POST", headers: { Cookie: firstCookie, "Content-Type": "application/json" },
+        body: JSON.stringify({ phase: "start" })
+    });
+    assert.deepEqual(await creatorView.json(), { counted: false, reason: "creator-view" });
+
+    const boost = await fetch(`${baseUrl}/api/admin/social/posts/${encodeURIComponent(imagePost.id)}/boost`, {
+        method: "POST", headers: { Cookie: adminCookie, "Content-Type": "application/json" },
+        body: JSON.stringify({ amount: 500, note: "Promote quality community work" })
+    });
+    assert.equal(boost.status, 201);
+    const boostHistory = await fetch(`${baseUrl}/api/admin/social/boost-history`, { headers: { Cookie: adminCookie } });
+    assert.equal(boostHistory.status, 200);
+    assert.ok((await boostHistory.json()).boosts.some((entry) => entry.postId === imagePost.id && entry.amount === 500));
+    const creatorAnalytics = await fetch(`${baseUrl}/api/social/creator/analytics`, { headers: { Cookie: firstCookie } });
+    assert.equal(creatorAnalytics.status, 200);
+    const creatorData = await creatorAnalytics.json();
+    assert.equal(creatorData.summary.organicViews, 2);
+    assert.equal(creatorData.summary.adminBoostViews, 500);
+    assert.equal(creatorData.summary.displayedViews, 502);
+    assert.ok(creatorData.summary.totalWatchDurationMs >= 4000);
+    assert.equal(creatorData.mostPopularPost.id, imagePost.id);
+    const highlights = await fetch(`${baseUrl}/api/social/creator/highlights`, { headers: { Cookie: secondCookie } });
+    assert.equal(highlights.status, 200);
+    assert.ok((await highlights.json()).creators.some((creator) => creator.username === firstUser.username));
+    const privateCreatorAnalytics = await fetch(`${baseUrl}/api/social/creator/analytics?userId=${encodeURIComponent(firstUser.id)}`, { headers: { Cookie: secondCookie } });
+    assert.equal(privateCreatorAnalytics.status, 200);
+    assert.equal((await privateCreatorAnalytics.json()).summary.displayedViews, 0);
+
+    const nonOwnerEdit = await fetch(`${baseUrl}/api/social/posts/${encodeURIComponent(imagePost.id)}`, {
+        method: "PATCH", headers: { Cookie: secondCookie, "Content-Type": "application/json" }, body: JSON.stringify({ content: "unauthorized edit" })
+    });
+    assert.equal(nonOwnerEdit.status, 404);
 
     const voicePostForm = new FormData();
     voicePostForm.append("content", "Safari audio format integration test");
@@ -1058,11 +1487,68 @@ test("supports social registration, login, account, feed, and admin user review"
     assert.equal(login.status, 200);
     assert.equal((await login.json()).user.username, "user_012345678");
 
+    const usernameLogin = await fetch(`${baseUrl}/api/social/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ phoneNumber: firstUser.username, password: firstPassword })
+    });
+    assert.equal(usernameLogin.status, 200);
+    assert.equal((await usernameLogin.json()).user.username, firstUser.username);
+    const failedLogin = await fetch(`${baseUrl}/api/social/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ phoneNumber: "+234 801 234 5678", password: "wrong-password" })
+    });
+    assert.equal(failedLogin.status, 401);
+    const successfulLoginAfterFailure = await fetch(`${baseUrl}/api/social/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ phoneNumber: "+234 801 234 5678", password: firstPassword })
+    });
+    assert.equal(successfulLoginAfterFailure.status, 200);
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+        const failedAttempt = await fetch(`${baseUrl}/api/social/login`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ phoneNumber: "+234 801 234 5678", password: "wrong-password" })
+        });
+        assert.equal(failedAttempt.status, 401);
+    }
+    const blockedAttempt = await fetch(`${baseUrl}/api/social/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ phoneNumber: "+234 801 234 5678", password: firstPassword })
+    });
+    assert.equal(blockedAttempt.status, 429);
     const adminUsers = await fetch(`${baseUrl}/api/admin/social/users`, {
         headers: { Cookie: adminCookie }
     });
     assert.equal(adminUsers.status, 200);
     assert.ok((await adminUsers.json()).users.some((user) => user.username === "user_012345678"));
+});
+
+test("social frontends do not log authentication payloads or account data", () => {
+    for (const relativePath of ["../social.js", "../www/social.js"]) {
+        const source = fs.readFileSync(path.join(__dirname, relativePath), "utf8");
+        assert.doesNotMatch(source, /console\.(?:log|debug|info|warn|error)\s*\(/, relativePath);
+    }
+});
+
+test("first-open authentication gate and creator features are present in both app frontends", () => {
+    for (const relativePath of ["../index.html", "../www/index.html"]) {
+        const html = fs.readFileSync(path.join(__dirname, relativePath), "utf8");
+        assert.match(html, /id="cineoraSplash"/);
+        assert.match(html, /id="forgotPasswordButton"/);
+        assert.match(html, /id="creatorDashboard"/);
+        assert.match(html, /video\/mp4,video\/webm,video\/quicktime/);
+    }
+    for (const relativePath of ["../style.css", "../www/style.css"]) {
+        const css = fs.readFileSync(path.join(__dirname, relativePath), "utf8");
+        assert.match(css, /#cineoraSplash/);
+    }
+    const activeCss = fs.readFileSync(path.join(__dirname, "../style.css"), "utf8");
+    assert.doesNotMatch(activeCss, /html:not\(\.cineora-authenticated\) body > \.site-header\s*\{\s*display:\s*none/);
+    assert.doesNotMatch(activeCss, /html:not\(\.cineora-authenticated\) body > main > section/);
 });
 
 test.skip("does not claim Mohammad AI is connected without server credentials", async () => {
@@ -1194,30 +1680,30 @@ test("serves install metadata and icons for iPhone and desktop browsers", async 
     const manifestResponse = await fetch(`${baseUrl}/manifest.webmanifest`);
     assert.equal(manifestResponse.status, 200);
     const manifest = await manifestResponse.json();
-    assert.equal(manifest.name, "HAUSA FILM FINDER AI");
-    assert.equal(manifest.short_name, "HAUSA FILM FINDER AI");
+    assert.equal(manifest.name, "CINEORA");
+    assert.equal(manifest.short_name, "CINEORA");
     assert.equal(manifest.display, "standalone");
     assert.equal(manifest.start_url, "/");
     assert.deepEqual(
         manifest.icons.map((icon) => icon.sizes),
         ["192x192", "512x512"]
     );
-    assert.equal(manifest.short_name, "HAUSA FILM FINDER AI");
+    assert.equal(manifest.short_name, "CINEORA");
 
     const htmlResponse = await fetch(`${baseUrl}/`);
     const html = await htmlResponse.text();
-    assert.match(html, /<title>HAUSA FILM FINDER AI<\/title>/);
+    assert.match(html, /<title>CINEORA<\/title>/);
     assert.match(html, /name="apple-mobile-web-app-capable" content="yes"/);
-    assert.match(html, /name="apple-mobile-web-app-title" content="HAUSA FILM FINDER AI"/);
+    assert.match(html, /name="apple-mobile-web-app-title" content="CINEORA"/);
     assert.match(html, /name="viewport" content="[^"]*viewport-fit=cover"/);
     assert.match(html, /rel="apple-touch-icon" href="\/apple-touch-icon\.png"/);
-    assert.match(html, /aria-label="HAUSA FILM FINDER AI — gida"/);
+    assert.match(html, /aria-label="CINEORA — Home"/);
 
     const adminResponse = await fetch(`${baseUrl}/admin`);
     assert.equal(adminResponse.status, 200);
     const adminHtml = await adminResponse.text();
-    assert.match(adminHtml, /<title>HAUSA FILM FINDER AI<\/title>/);
-    assert.match(adminHtml, /name="apple-mobile-web-app-title" content="HAUSA FILM FINDER AI"/);
+    assert.match(adminHtml, /<title>CINEORA<\/title>/);
+    assert.match(adminHtml, /name="apple-mobile-web-app-title" content="CINEORA"/);
     assert.match(adminHtml, /rel="apple-touch-icon" href="\/apple-touch-icon\.png"/);
     assert.match(adminHtml, /sizes="192x192" href="\/assets\/app-icon-192\.png"/);
     assert.match(adminHtml, /sizes="512x512" href="\/assets\/app-icon-512\.png"/);

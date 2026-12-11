@@ -19,11 +19,92 @@ const merlinPlayerDialog = document.getElementById("merlinPlayerDialog");
 const merlinVideoPlayer = document.getElementById("merlinVideoPlayer");
 const merlinPlayerTitle = document.getElementById("merlinPlayerTitle");
 const merlinPlayerStatus = document.getElementById("merlinPlayerStatus");
+const homeFeaturedPoster = document.getElementById("homeFeaturedPoster");
+const homeFeaturedFallback = document.getElementById("homeFeaturedFallback");
+const homeFeaturedTitle = document.getElementById("homeFeaturedTitle");
+const homeFeaturedMeta = document.getElementById("homeFeaturedMeta");
+const homeFeaturedDescription = document.getElementById("homeFeaturedDescription");
+const homeFeaturedWatch = document.getElementById("homeFeaturedWatch");
+const homeFeaturedDetails = document.getElementById("homeFeaturedDetails");
+const homeSpotlightRail = document.getElementById("homeSpotlightRail");
+const homeLatestRail = document.getElementById("homeLatestRail");
+const homeHausaRail = document.getElementById("homeHausaRail");
+const homeMerlinRail = document.getElementById("homeMerlinRail");
+const homeStudioRail = document.getElementById("homeStudioRail");
+const homeCategoryRail = document.getElementById("homeCategoryRail");
 let movies = [];
+let homeMovies = [];
+let merlinEpisodes = [];
 let selectedCategory = "";
 let selectedMovie = null;
+let merlinLoadError = false;
+let merlinLoaded = false;
+let homeCatalogErrorMessage = "";
 const merlinSeasonOnePosterUrl = "/legacy-merlin-poster";
 const merlinSeasonOneDetailsUrl = "/merlin-poster.html";
+
+const homeCopy = {
+    en: {
+        spotlight: "CINEORA Spotlight", latest: "Recently Added", hausa: "Hausa Movie Collection",
+        continue: "Continue Watching", history: "View history", browse: "Browse movies", merlin: "Merlin Collection",
+        allEpisodes: "All episodes", studios: "Browse by Studio", aiTitle: "Meet Mohammad AI",
+        aiDescription: "Ask about movies and discover your next watch with CINEORA’s existing AI assistant.",
+        openAi: "Open Mohammad AI", communityTitle: "Join the CINEORA Community",
+        communityDescription: "Connect with movie lovers, share posts, and join conversations.",
+        joinCommunity: "Explore Community", categories: "Browse Categories", seeAll: "Explore all movies",
+        catalogOrder: "Recently added titles from the live movie catalog.", loading: "Loading movies…",
+        unavailable: "The movie catalog could not be loaded. Try again from Discover.",
+        noMovies: "No movies are available in the catalog yet.", noPosterTitles: "Movie posters are not available in the catalog yet.", noHausa: "No Hausa-language titles are available in the current catalog.",
+        noMerlin: "No Merlin episodes are available right now.", loadingMerlin: "Loading Merlin episodes…", noStudios: "Studio information is not available in the current catalog.",
+        noCategories: "Categories will appear when they are included with catalog titles.",
+        continueEmpty: "The current app does not store catalog playback progress. Browse the movie catalog to choose a title.",
+        movieCount: "movie", moviesCount: "movies",
+        noPoster: "Poster unavailable", noDescription: "Explore this title in the CINEORA movie catalog.",
+        more: "More details", watch: "Watch now", noVideo: "Video not available"
+    },
+    ha: {
+        spotlight: "Zaɓaɓɓun fina-finai na CINEORA", latest: "Sabbin fina-finai", hausa: "Tarin Fina-finan Hausa",
+        continue: "Ci gaba da kallo", history: "Duba tarihi", browse: "Duba fina-finai", merlin: "Tarin Merlin",
+        allEpisodes: "Dukkan episodes", studios: "Duba ta studio", aiTitle: "Haɗu da Mohammad AI",
+        aiDescription: "Yi tambaya game da fina-finai, ka gano abin da za ka kalla tare da AI na CINEORA.",
+        openAi: "Buɗe Mohammad AI", communityTitle: "Shiga Al'ummar CINEORA",
+        communityDescription: "Haɗu da masu son fina-finai, ka wallafa ra'ayi, ka shiga tattaunawa.",
+        joinCommunity: "Duba Al'umma", categories: "Duba rukunan fina-finai", seeAll: "Duba duk fina-finai",
+        catalogOrder: "Sabbin fina-finai daga kundin CINEORA.", loading: "Ana ɗauko fina-finai…",
+        unavailable: "An kasa ɗauko kundin fina-finai. Sake gwadawa daga Bincike.",
+        noMovies: "Babu fina-finai a kundin tukuna.", noPosterTitles: "Babu poster na fina-finai a kundin yanzu.", noHausa: "Babu fim ɗin Hausa a kundin yanzu.",
+        noMerlin: "Babu episodes na Merlin a yanzu.", loadingMerlin: "Ana ɗauko episodes na Merlin…", noStudios: "Babu bayanin studio a kundin yanzu.",
+        noCategories: "Rukunan za su bayyana idan an saka su tare da bayanan fina-finai.",
+        continueEmpty: "App ɗin ba ya adana inda aka tsaya yayin kallon fim. Duba kundin fina-finai don zaɓar fim.",
+        movieCount: "fim", moviesCount: "fina-finai",
+        noPoster: "Ba a samu poster ba", noDescription: "Duba wannan fim a kundin fina-finai na CINEORA.",
+        more: "Ƙarin bayani", watch: "Kalli yanzu", noVideo: "Ba a samu bidiyo ba"
+    }
+};
+let homeCatalogError = false;
+
+function currentHomeLanguage() {
+    return window.CINEORA?.i18n?.currentLanguage === "ha" ? "ha" : "en";
+}
+
+function setHomeCopy() {
+    const text = homeCopy[currentHomeLanguage()];
+    document.querySelectorAll("[data-home-copy]").forEach((element) => {
+        const value = text[element.dataset.homeCopy];
+        if (typeof value !== "string") return;
+        const arrow = element.querySelector("[aria-hidden='true']");
+        if (arrow && element.firstChild?.nodeType === Node.TEXT_NODE) {
+            element.firstChild.nodeValue = value + " ";
+        } else {
+            element.textContent = value;
+        }
+    });
+}
+
+homeFeaturedPoster?.addEventListener("error", () => {
+    homeFeaturedPoster.hidden = true;
+    homeFeaturedFallback.hidden = false;
+});
 
 function isMerlinSeasonOne(movie) {
     const titles = [movie.title, movie.originalTitle, movie.hausaTitle]
@@ -42,10 +123,20 @@ function createMerlinPosterLink(poster, label) {
 }
 
 async function apiRequest(url, options = {}) {
-    console.log("[HF] app.js apiRequest:", url, options);
-    const response = await fetchWithRetry(window.hfApiUrl(url), { credentials: "include", ...options });
-    const payload = await response.json().catch(() => ({}));
-    console.log("[HF] app.js apiRequest response:", response.status, payload);
+    if (window.CINEORA_DEBUG_API === true) {
+        console.debug("[HF] API request", { url, method: options.method || "GET" });
+    }
+    const { response, payload } = await fetchWithRetry(
+        window.hfApiUrl(url),
+        { credentials: "include", ...options },
+        (result, signal) => result.json().catch((error) => {
+            if (signal.aborted) throw error;
+            return {};
+        })
+    );
+    if (window.CINEORA_DEBUG_API === true) {
+        console.debug("[HF] API response", { url, status: response.status });
+    }
     if (!response.ok) throw new Error(payload.error || `Buƙatar ta gaza (${response.status}).`);
     return payload;
 }
@@ -53,17 +144,33 @@ async function apiRequest(url, options = {}) {
 const API_TIMEOUT_MS = 30000;
 const API_MAX_RETRIES = 3;
 
-async function fetchWithRetry(input, init) {
+async function fetchWithRetry(input, init = {}, readResponse = (response) => response.json()) {
     let lastError;
     for (let attempt = 0; attempt <= API_MAX_RETRIES; attempt++) {
         const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), API_TIMEOUT_MS);
+        const externalSignal = init.signal;
+        const deadline = Date.now() + API_TIMEOUT_MS;
+        let timedOut = false;
+        const abortFromCaller = () => controller.abort(externalSignal.reason);
+        if (externalSignal?.aborted) abortFromCaller();
+        else externalSignal?.addEventListener("abort", abortFromCaller, { once: true });
+        const cleanup = () => {
+            clearTimeout(timeout);
+            externalSignal?.removeEventListener("abort", abortFromCaller);
+        };
+        const timeout = setTimeout(() => {
+            timedOut = true;
+            controller.abort();
+        }, API_TIMEOUT_MS);
+        let response;
         try {
-            const response = await fetch(input, { ...init, signal: controller.signal });
-            clearTimeout(timeout);
-            return response;
+            response = await fetch(input, { ...init, signal: controller.signal });
         } catch (error) {
-            clearTimeout(timeout);
+            cleanup();
+            if (timedOut) {
+                throw new Error("Server ƙara ta ɗauki lokaci (timeout). Gwada sake aikawa.");
+            }
+            if (externalSignal?.aborted) throw error;
             lastError = error;
             if (error.name === "AbortError") {
                 throw new Error("Server ƙara ta ɗauki lokaci (timeout). Gwada sake aikawa.");
@@ -73,6 +180,21 @@ async function fetchWithRetry(input, init) {
                 continue;
             }
             throw error;
+        }
+        try {
+            const payload = await readResponse(response, controller.signal);
+            if (timedOut || Date.now() >= deadline) {
+                throw new Error("Server ƙara ta ɗauki lokaci (timeout). Gwada sake aikawa.");
+            }
+            return { response, payload };
+        } catch (error) {
+            if (timedOut || Date.now() >= deadline) {
+                throw new Error("Server ƙara ta ɗauki lokaci (timeout). Gwada sake aikawa.");
+            }
+            if (externalSignal?.aborted) throw error;
+            throw error;
+        } finally {
+            cleanup();
         }
     }
     throw lastError;
@@ -234,6 +356,222 @@ function renderMovies(list) {
     }
 }
 
+function createHomeMovieCard(movie) {
+    const card = document.createElement("article");
+    card.className = "home-poster-card";
+    const open = document.createElement("button");
+    open.type = "button";
+    open.className = "home-poster-open";
+    open.dataset.homeMovieId = movie.id;
+    open.setAttribute("aria-label", `View details for ${movie.title}`);
+    const art = document.createElement("span");
+    art.className = "home-poster-art";
+    if (movie.posterUrl) {
+        const poster = document.createElement("img");
+        poster.src = window.hfApiUrl(movie.posterUrl);
+        poster.alt = `Poster: ${movie.title}`;
+        poster.width = 240;
+        poster.height = 360;
+        poster.loading = "lazy";
+        poster.decoding = "async";
+        poster.onerror = () => {
+            const fallback = document.createElement("span");
+            fallback.className = "home-poster-fallback";
+            fallback.textContent = homeCopy[currentHomeLanguage()].noPoster;
+            poster.replaceWith(fallback);
+        };
+        art.appendChild(poster);
+    } else {
+        const fallback = document.createElement("span");
+        fallback.className = "home-poster-fallback";
+        fallback.textContent = homeCopy[currentHomeLanguage()].noPoster;
+        art.appendChild(fallback);
+    }
+    const copy = document.createElement("span");
+    copy.className = "home-poster-copy";
+    const title = document.createElement("strong");
+    title.textContent = currentHomeLanguage() === "ha"
+        ? movie.hausaTitle || movie.title
+        : movie.originalTitle || movie.title;
+    const meta = document.createElement("small");
+    meta.textContent = [movie.year, movie.language].filter(Boolean).join(" · ");
+    copy.append(title, meta);
+    open.append(art, copy);
+    card.appendChild(open);
+    const action = document.createElement("button");
+    action.type = "button";
+    action.className = "home-card-details";
+    action.dataset.homeMovieId = movie.id;
+    action.textContent = homeCopy[currentHomeLanguage()].more;
+    card.appendChild(action);
+    return card;
+}
+
+function renderHomeRail(container, items, emptyMessage) {
+    if (!container) return;
+    container.replaceChildren();
+    if (!items.length) {
+        const empty = document.createElement("p");
+        empty.className = "home-empty-state";
+        empty.textContent = homeCatalogError
+            ? homeCopy[currentHomeLanguage()].unavailable
+            : emptyMessage;
+        container.appendChild(empty);
+        return;
+    }
+    container.append(...items.map(createHomeMovieCard));
+}
+
+function renderHomeExperience(movieList = homeMovies) {
+    if (!homeSpotlightRail) return;
+    setHomeCopy();
+    const text = homeCopy[currentHomeLanguage()];
+    const featured = movieList.find((movie) => movie.posterUrl) || movieList[0] || null;
+    if (!featured) {
+        homeFeaturedTitle.textContent = homeCatalogError ? text.unavailable : text.noMovies;
+        homeFeaturedMeta.textContent = "";
+        homeFeaturedDescription.textContent = homeCatalogError ? homeCatalogErrorMessage : "";
+        homeFeaturedPoster.hidden = true;
+        homeFeaturedFallback.hidden = false;
+        homeFeaturedWatch.disabled = true;
+        homeFeaturedWatch.textContent = text.watch;
+        homeFeaturedDetails.disabled = true;
+        delete homeFeaturedWatch.dataset.homeMovieId;
+        delete homeFeaturedDetails.dataset.homeMovieId;
+    } else {
+        homeFeaturedTitle.textContent = currentHomeLanguage() === "ha"
+            ? featured.hausaTitle || featured.title
+            : featured.originalTitle || featured.title;
+        homeFeaturedMeta.textContent = [featured.year, featured.language, ...(featured.categories || []).slice(0, 1)]
+            .filter(Boolean).join(" · ");
+        homeFeaturedDescription.textContent = featured.description || text.noDescription;
+        if (featured.posterUrl) {
+            homeFeaturedPoster.alt = `Poster: ${featured.title}`;
+            homeFeaturedPoster.hidden = false;
+            homeFeaturedFallback.hidden = true;
+            homeFeaturedPoster.src = window.hfApiUrl(featured.posterUrl);
+        } else {
+            homeFeaturedPoster.hidden = true;
+            homeFeaturedFallback.hidden = false;
+        }
+        homeFeaturedWatch.disabled = !featured.hasVideo;
+        homeFeaturedWatch.textContent = featured.hasVideo ? text.watch : text.noVideo;
+        homeFeaturedDetails.disabled = false;
+        homeFeaturedWatch.dataset.homeMovieId = featured.id;
+        homeFeaturedDetails.dataset.homeMovieId = featured.id;
+    }
+
+    const recent = movieList.slice(0, 12);
+    const hausaMovies = movieList.filter((movie) => String(movie.language || "").toLowerCase().includes("hausa"));
+    renderHomeRail(homeSpotlightRail, movieList.filter((movie) => movie.posterUrl).slice(0, 8), text.noPosterTitles);
+    renderHomeRail(homeLatestRail, recent, text.noMovies);
+    renderHomeRail(homeHausaRail, hausaMovies, text.noHausa);
+
+    if (homeMerlinRail) {
+        homeMerlinRail.replaceChildren();
+        const episodes = merlinEpisodes.slice(0, 5);
+        if (episodes.length) {
+            for (const episode of episodes) {
+                const card = createMerlinEpisodeCard(episode);
+                card.classList.add("home-merlin-card");
+                homeMerlinRail.appendChild(card);
+            }
+        } else {
+            const empty = document.createElement("p");
+            empty.className = "home-empty-state";
+            empty.textContent = !merlinLoaded
+                ? text.loadingMerlin
+                : merlinLoadError
+                    ? merlinStatus.textContent
+                    : text.noMerlin;
+            homeMerlinRail.appendChild(empty);
+        }
+    }
+
+    if (homeStudioRail) {
+        homeStudioRail.replaceChildren();
+        const studios = new Map();
+        for (const movie of movieList) {
+            const name = typeof movie.studio === "string" ? movie.studio.trim() : "";
+            if (name) studios.set(name, (studios.get(name) || 0) + 1);
+        }
+        for (const [name, count] of [...studios.entries()].sort(([a], [b]) => a.localeCompare(b))) {
+            const button = document.createElement("button");
+            button.type = "button";
+            button.className = "home-studio-card";
+            button.dataset.homeStudio = name;
+            const studioName = document.createElement("strong");
+            studioName.textContent = name;
+            const movieCount = document.createElement("small");
+            const text = homeCopy[currentHomeLanguage()];
+            movieCount.textContent = `${count} ${count === 1 ? text.movieCount : text.moviesCount}`;
+            button.append(studioName, movieCount);
+            homeStudioRail.appendChild(button);
+        }
+        if (!studios.size) {
+            const empty = document.createElement("p");
+            empty.className = "home-empty-state";
+            empty.textContent = homeCatalogError ? text.unavailable : text.noStudios;
+            homeStudioRail.appendChild(empty);
+        }
+    }
+
+    if (homeCategoryRail) {
+        homeCategoryRail.replaceChildren();
+        const categories = [...new Set(movieList.flatMap((movie) => movie.categories || []))].sort();
+        for (const category of categories) {
+            const button = document.createElement("button");
+            button.type = "button";
+            button.className = "home-category-chip";
+            button.dataset.homeCategory = category;
+            button.textContent = category;
+            homeCategoryRail.appendChild(button);
+        }
+        if (!categories.length) {
+            const empty = document.createElement("p");
+            empty.className = "home-empty-state";
+            empty.textContent = homeCatalogError ? text.unavailable : text.noCategories;
+            homeCategoryRail.appendChild(empty);
+        }
+    }
+}
+
+function showMovieFromHome(movieId, play = false) {
+    document.querySelector('[data-screen="movies"]')?.click();
+    void (async () => {
+        await openMovieDetails(movieId);
+        if (play && selectedMovie?.id === movieId && selectedMovie.hasVideo) {
+            playMovieButton.click();
+        }
+    })();
+}
+
+document.querySelector("main")?.addEventListener("click", (event) => {
+    const movieButton = event.target.closest("[data-home-movie-id]");
+    if (movieButton) {
+        showMovieFromHome(movieButton.dataset.homeMovieId, movieButton.id === "homeFeaturedWatch");
+        return;
+    }
+    const studioButton = event.target.closest("[data-home-studio]");
+    const categoryButton = event.target.closest("[data-home-category]");
+    if (studioButton) {
+        document.querySelector('[data-screen="search"]')?.click();
+        const searchInput = document.getElementById("searchInput");
+        const searchForm = document.getElementById("searchForm");
+        if (searchInput && searchForm) {
+            searchInput.value = studioButton.dataset.homeStudio;
+            searchForm.requestSubmit();
+        }
+    } else if (categoryButton) {
+        document.querySelector('[data-screen="movies"]')?.click();
+        const categoryOption = [...categoryFilters.querySelectorAll("button")]
+            .find((button) => button.textContent === categoryButton.dataset.homeCategory);
+        categoryOption?.click();
+    }
+});
+
+document.addEventListener("cineora:languagechange", () => renderHomeExperience());
+
 function renderCategories() {
     categoryFilters.replaceChildren();
     const categories = [...new Set(movies.flatMap((movie) => movie.categories || []))].sort();
@@ -266,18 +604,46 @@ async function loadMovies(query = "") {
     catalogStatus.textContent = "Ana É—auko bayanan fimâ€¦";
     try {
         const path = query ? `/api/movies?q=${encodeURIComponent(query)}` : "/api/movies";
-        const data = await apiRequest(path);
+        const { response, payload } = await fetchWithRetry(window.hfApiUrl(path), { credentials: "include" }, (result) => result.json());
+        if (!response.ok) {
+            const error = new Error(payload.error || `Movie search failed (${response.status}).`);
+            error.payload = payload;
+            throw error;
+        }
+        const data = payload;
         movies = data.movies;
+        if (data.dailyFilmSearch) updateDailyFilmSearch(data.dailyFilmSearch);
         selectedCategory = "";
         catalogStatus.textContent = `${movies.length} ${movies.length === 1 ? "fim" : "fina-finai"} aka samu.`;
         renderCategories();
         renderMovies(movies);
+        if (!query) {
+            homeCatalogError = false;
+            homeCatalogErrorMessage = "";
+            homeMovies = movies;
+            renderHomeExperience(homeMovies);
+        }
         const movieId = new URLSearchParams(window.location.search).get("movie");
         if (movieId) await openMovieDetails(movieId, { updateHistory: false });
     } catch (error) {
         catalogStatus.textContent = `An kasa ɗauko kundin fina-finai: ${error.message}`;
         renderMovies([]);
+        if (!query) {
+            homeCatalogError = true;
+            homeCatalogErrorMessage = error.message;
+            homeMovies = [];
+            renderHomeExperience([]);
+        }
     }
+}
+
+function updateDailyFilmSearch(usage) {
+    const status = document.getElementById("dailySearchStatus");
+    if (!status || !usage) return;
+    status.hidden = false;
+    status.textContent = `Daily Film Searches: ${usage.count}/${usage.limit}` +
+        (usage.resetAt ? ` · Resets ${new Date(usage.resetAt).toLocaleString()}.` : "");
+    window.dispatchEvent(new CustomEvent("cineora:daily-search-usage", { detail: usage }));
 }
 
 async function openMovieDetails(movieId, { updateHistory = true } = {}) {
@@ -440,11 +806,17 @@ async function loadMerlinEpisodes() {
     merlinStatus.textContent = "Ana ɗauko tarin Merlin…";
     try {
         const data = await apiRequest("/api/merlin");
-        merlinEpisodesContainer.replaceChildren(
-            ...data.episodes.map(createMerlinEpisodeCard)
-        );
+        merlinEpisodes = Array.isArray(data.episodes) ? data.episodes : [];
+        merlinLoadError = false;
+        merlinLoaded = true;
+        merlinEpisodesContainer.replaceChildren(...merlinEpisodes.map(createMerlinEpisodeCard));
         merlinStatus.textContent = `${data.episodes.length} slots na Merlin.`;
+        renderHomeExperience();
     } catch (error) {
+        merlinEpisodes = [];
+        merlinLoadError = true;
+        merlinLoaded = true;
+        renderHomeExperience();
         merlinStatus.textContent = `An kasa ɗauko tarin Merlin: ${error.message}`;
     }
 }
@@ -688,168 +1060,547 @@ document.querySelectorAll("[data-record-media]").forEach((button) => {
 const assistantForm = document.getElementById("assistantForm");
 const assistantInput = document.getElementById("chatInput");
 const assistantSendButton = document.getElementById("assistantSendButton");
+const assistantMediaInput = document.getElementById("assistantMediaInput");
+const assistantAttachmentStatus = document.getElementById("assistantAttachmentStatus");
+const assistantClearAttachment = document.getElementById("assistantClearAttachment");
+const assistantRetryButton = document.getElementById("assistantRetryButton");
+const assistantHistorySidebar = document.getElementById("assistantHistorySidebar");
+const assistantHistoryToggle = document.getElementById("assistantHistoryToggle");
 const assistantMessages = document.getElementById("chatMessages");
+const assistantWelcomeTemplate = document.getElementById("mohammadWelcome")?.cloneNode(true) || null;
 const assistantModelStatus = document.getElementById("mohammadModelStatus");
 const assistantRequestStatus = document.getElementById("assistantRequestStatus");
 let assistantHistory = [];
 let assistantAuthenticated = false;
 let assistantController = null;
 let assistantSpeaking = false;
+let assistantSpeakingMessage = null;
+let assistantSoundEnabled = true;
+let assistantSessionChats = [];
+let assistantRetryRequest = null;
 
 function appendAssistantMessage(role, text, isError = false) {
-    const message = document.createElement("p");
+    document.getElementById("mohammadWelcome")?.remove();
+    const message = document.createElement("article");
     message.className = `chat-message${isError ? " error" : ""}`;
-    message.textContent = `${role === "user" ? "Kai" : "Mohammad AI"}: ${text}`;
+    message.dataset.chatRole = role;
+    message.dataset.chatText = text;
+    const heading = document.createElement("div");
+    heading.className = "mohammad-message-heading";
+    heading.textContent = role === "user" ? "You" : "Mohammad AI";
+    const content = document.createElement("div");
+    content.className = "mohammad-message-content";
+    content.textContent = text;
+    message.append(heading, content);
+    if (role !== "user" && !isError) {
+        const actions = document.createElement("div");
+        actions.className = "mohammad-message-actions";
+        actions.hidden = !text;
+        actions.innerHTML = '<button type="button" data-voice-action="speak" aria-label="Listen to this response">▶ Listen</button><button type="button" data-voice-action="pause" aria-label="Pause or resume audio" disabled>Ⅱ Pause</button><button type="button" data-voice-action="replay" aria-label="Replay this response">↻ Replay</button><span class="mohammad-voice-status" role="status" aria-live="polite"></span>';
+        message.append(actions);
+    }
     assistantMessages.appendChild(message);
     assistantMessages.scrollTop = assistantMessages.scrollHeight;
     return message;
 }
 
-function setAssistantSpeaking(speaking) {
+function setAssistantSpeaking(speaking, message = null) {
     assistantSpeaking = speaking;
-    const avatar = document.querySelector(".assistant-avatar");
-    if (avatar) {
-        if (speaking) {
-            avatar.classList.add("speaking");
-        } else {
-            avatar.classList.remove("speaking");
-        }
-    }
+    document.querySelectorAll(".assistant-avatar, .mohammad-identity-avatar, .mohammad-banner-robot").forEach((avatar) =>
+        avatar.classList.toggle("speaking", speaking));
+    assistantMessages.querySelectorAll(".chat-message.is-speaking").forEach((item) =>
+        item.classList.remove("is-speaking"));
+    assistantSpeakingMessage = speaking ? message : null;
+    assistantSpeakingMessage?.classList.add("is-speaking");
     const status = document.getElementById("assistantRequestStatus");
     if (status) {
         status.textContent = speaking ? "Mohammad AI yana kunna…" : "";
     }
 }
 
-function speakText(text) {
-    if (!("speechSynthesis" in window)) return;
-    window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(text);
-    utterance.lang = "ha";
-    utterance.rate = 0.95;
-    utterance.pitch = 1;
-    utterance.onstart = () => setAssistantSpeaking(true);
-    utterance.onend = () => setAssistantSpeaking(false);
-    utterance.onerror = () => setAssistantSpeaking(false);
-    try {
-        window.speechSynthesis.speak(utterance);
-    } catch {
-        setAssistantSpeaking(false);
+let assistantAudio = null;
+let assistantAudioUrl = null;
+let assistantAudioText = "";
+let assistantTtsController = null;
+
+function stopAssistantAudio() {
+    const stoppedAudio = assistantAudio;
+    assistantTtsController?.abort();
+    assistantTtsController = null;
+    if (assistantAudio) {
+        assistantAudio.pause();
+        assistantAudio.src = "";
+        assistantAudio = null;
     }
+    window.dispatchEvent(new CustomEvent("mohammad-audio-state", { detail: { state: "stop", audio: stoppedAudio } }));
+    setAssistantSpeaking(false);
+
+    if (assistantAudioUrl) {
+        URL.revokeObjectURL(assistantAudioUrl);
+        assistantAudioUrl = null;
+    }
+    assistantAudioText = "";
 }
 
+async function speakText(text, message = null, replay = false) {
+    const cleanText = String(text || "").trim();
+    const messageStatus = message?.querySelector(".mohammad-voice-status");
+    if (!cleanText || !assistantSoundEnabled) {
+        if (messageStatus) messageStatus.textContent = "Turn on Murivo voice to listen.";
+        return;
+    }
+    // This event is emitted only from an explicit user voice-control click.
+    window.dispatchEvent(new CustomEvent("mohammad-audio-requested"));
+
+    if (assistantAudio && assistantAudioText === cleanText) {
+        if (replay) { assistantAudio.currentTime = 0; await assistantAudio.play(); }
+        else if (assistantAudio.paused) await assistantAudio.play();
+        else assistantAudio.pause();
+        const pauseButton = message?.querySelector('[data-voice-action="pause"]');
+        if (pauseButton) { pauseButton.disabled = false; pauseButton.textContent = assistantAudio.paused ? "▶ Resume" : "Ⅱ Pause"; }
+        if (messageStatus) messageStatus.textContent = assistantAudio.paused ? "Paused" : "Playing Murivo audio";
+        return;
+    }
+
+    stopAssistantAudio();
+    const ttsController = new AbortController();
+    assistantTtsController = ttsController;
+    if (messageStatus) messageStatus.textContent = "Preparing Murivo audio…";
+
+    try {
+        const response = await fetch(window.hfApiUrl("/api/mohammad-ai/tts"), {
+            method: "POST",
+            credentials: "include",
+            headers: {
+                "Content-Type": "application/json"
+            },
+            body: JSON.stringify({
+                text: cleanText,
+                provider: "murivo"
+            }),
+            signal: ttsController.signal
+        });
+
+        if (!response.ok) {
+            throw new Error("Murivo TTS bai samu damar samar da sauti ba.");
+        }
+
+        const blob = await response.blob();
+
+        if (assistantTtsController !== ttsController) return;
+
+        if (!blob.size) {
+            throw new Error("Ba a samu sautin Murivo ba.");
+        }
+
+        assistantAudioUrl = URL.createObjectURL(blob);
+
+        const audio = new Audio(assistantAudioUrl);
+        assistantAudio = audio;
+        assistantAudioText = cleanText;
+        const pauseButton = message?.querySelector('[data-voice-action="pause"]');
+        if (pauseButton) pauseButton.disabled = false;
+
+        audio.onended = () => {
+            window.dispatchEvent(new CustomEvent("mohammad-audio-state", { detail: { state: "ended", audio } }));
+            if (assistantAudio === audio) {
+                stopAssistantAudio();
+                if (messageStatus) messageStatus.textContent = "Playback finished. Select Replay to hear it again.";
+            }
+        };
+
+        audio.onerror = () => {
+            window.dispatchEvent(new CustomEvent("mohammad-audio-state", { detail: { state: "error", audio } }));
+            if (assistantAudio === audio) {
+                stopAssistantAudio();
+                if (messageStatus) messageStatus.textContent = "Audio playback failed. Select Listen to retry.";
+                console.warn("[Mohammad AI] Murivo audio playback failed.");
+            }
+        };
+
+        audio.onplay = () => {
+            window.dispatchEvent(new CustomEvent("mohammad-audio-state", { detail: { state: "play", audio } }));
+            if (assistantAudio === audio) setAssistantSpeaking(true, message);
+        };
+        audio.onpause = () => {
+            window.dispatchEvent(new CustomEvent("mohammad-audio-state", { detail: { state: "pause", audio } }));
+            if (assistantAudio === audio && !audio.ended) setAssistantSpeaking(false);
+        };
+
+        await audio.play();
+        if (pauseButton) pauseButton.textContent = "Ⅱ Pause";
+        if (messageStatus) messageStatus.textContent = "Playing Murivo audio";
+
+    } catch (error) {
+        if (error.name === "AbortError") return;
+        console.warn("[Mohammad AI] Murivo TTS request failed.");
+        stopAssistantAudio();
+        if (messageStatus) messageStatus.textContent = "Murivo audio is unavailable. Select Listen to retry.";
+    }
+}
 async function loadMohammadStatus(authenticated) {
-    console.log("[HF] loadMohammadStatus called with:", authenticated);
     assistantAuthenticated = authenticated;
-    assistantInput.disabled = false;
-    assistantSendButton.disabled = false;
-    assistantInput.placeholder = "Rubuta tambayarka...";
+    assistantInput.disabled = !authenticated;
+    assistantSendButton.disabled = !authenticated;
+    assistantMediaInput.disabled = !authenticated;
+    document.getElementById("assistantMicButton")?.toggleAttribute("disabled", !authenticated);
+    assistantInput.placeholder = authenticated ? "Rubuta tambayarka..." : "Sign in to use Mohammad AI";
+    if (authenticated && assistantWelcomeTemplate && !assistantMessages.querySelector(".chat-message")) {
+        assistantMessages.replaceChildren(assistantWelcomeTemplate.cloneNode(true));
+    }
     if (!authenticated) {
         assistantController?.abort();
         assistantController = null;
+        assistantRetryRequest = null;
+        assistantRetryButton.hidden = true;
+        assistantMediaInput.value = "";
+        updateAssistantAttachmentStatus();
         assistantHistory = [];
+        assistantSessionChats = [];
         assistantMessages.replaceChildren();
         assistantMessages.appendChild(Object.assign(document.createElement("p"), {
             className: "chat-message",
-            textContent: "Koyon ka iya hira da Mohammad AI ba a buƙatar shiga asusu. Rubuta tambayarka yanzu."
+            textContent: "Sign in to use Mohammad AI."
         }));
-        assistantModelStatus.textContent = "Mohammad AI yana aiki (koyon).";
+        assistantModelStatus.textContent = "Sign in to check Mohammad AI availability.";
         assistantRequestStatus.textContent = "";
+        assistantMessages.setAttribute("aria-busy", "false");
+        assistantHistorySidebar.classList.remove("is-open");
+        assistantHistoryToggle.setAttribute("aria-expanded", "false");
         return;
     }
 
     assistantModelStatus.textContent = "Ana duba local AI…";
     try {
-        const status = await apiRequest("/api/mohammad-ai/status");
-        assistantModelStatus.textContent = status.modelAvailable
-            ? "Local AI yana aiki."
-            : !status.modelConfigured
-                ? "Ba a zaɓi ko shigar da local AI model ba."
-                : !status.runtimeAvailable
-                    ? "Ollama ba ya aiki a yanzu."
-                    : "Ba a samu model ɗin da aka zaɓa ba.";
+        const status = await apiRequest("/api/mohammad-ai/status", { cache: "no-store" });
+        const providerStatuses = [
+            ["Gemini", status.providers?.gemini],
+            ["OpenAI", status.providers?.openai],
+            ["Ollama", status.providers?.ollama || status.providers?.local]
+        ].map(([name, provider]) => `${name}: ${provider?.status || "not-tested"}`);
+        assistantModelStatus.textContent =
+            `Mohammad AI - ${providerStatuses.join("; ")}. Overall: ${status.availabilityStatus || "not-tested"}.`;
     } catch (error) {
         assistantModelStatus.textContent = `Ba a iya duba matsayin AI: ${error.message}`;
     }
 }
 
 window.addEventListener("hf:auth", (event) => {
-    console.log("[HF] app.js received hf:auth event:", event.detail);
     void loadMohammadStatus(Boolean(event.detail?.authenticated));
 });
 
-assistantForm.addEventListener("submit", async (event) => {
-    event.preventDefault();
-    const question = assistantInput.value.trim();
-    if (!question) return;
-    appendAssistantMessage("user", question);
-    assistantInput.value = "";
-    assistantSendButton.disabled = true;
-    assistantRequestStatus.textContent = "Mohammad AI yana tunani…";
-    const answer = appendAssistantMessage("assistant", "");
-    assistantController = new AbortController();
-    try {
-        const response = await fetch(window.hfApiUrl("/api/mohammad-ai/chat"), {
-            method: "POST",
-            credentials: "include",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ message: question, history: assistantHistory }),
-            signal: assistantController.signal
-        });
-        if (!response.ok) {
-            const payload = await response.json().catch(() => ({}));
-            throw new Error(payload.error || `Buƙatar ta gaza (${response.status}).`);
-        }
-        if (!response.body) throw new Error("Browser bai goyi bayan karɓar amsa a hankali ba.");
+async function sendAssistantMessage({ question, mediaFile = null, saveUserMessage = true }) {
+    if (!assistantAuthenticated) {
+        assistantRequestStatus.textContent = "Sign in to use Mohammad AI.";
+        return;
+    }
+    const userText = question || (mediaFile ? "Please analyze this attachment." : "");
+    if (!userText && !mediaFile) return;
 
-        const reader = response.body.getReader();
-        const decoder = new TextDecoder();
-        let pending = "";
+    if (!saveUserMessage) {
+        assistantMessages.querySelectorAll(".chat-message.error").forEach((message) => message.remove());
+    }
+    if (saveUserMessage) {
+        appendAssistantMessage("user", mediaFile ? `${userText}\nAttachment: ${mediaFile.name}` : userText);
+    }
+    assistantSendButton.disabled = true;
+    assistantRetryButton.hidden = true;
+    assistantMessages.setAttribute("aria-busy", "true");
+    assistantRequestStatus.textContent = mediaFile ? "Uploading media for analysis…" : "Mohammad AI is thinking…";
+    const answer = appendAssistantMessage("assistant", "");
+    const requestController = new AbortController();
+    assistantController = requestController;
+
+    try {
         let answerText = "";
-        let streamError = "";
-        const appendLine = (line) => {
-            if (!line.trim()) return;
-            const payload = JSON.parse(line);
-            if (typeof payload.token === "string") answerText += payload.token;
-            if (typeof payload.error === "string") streamError = payload.error;
-            answer.textContent = `Mohammad AI: ${answerText || streamError}`;
-            assistantMessages.scrollTop = assistantMessages.scrollHeight;
-        };
-        try {
-            while (true) {
-                const { done, value } = await reader.read();
-                if (done) break;
-                pending += decoder.decode(value, { stream: true });
-                const lines = pending.split("\n");
-                pending = lines.pop() || "";
-                for (const line of lines) appendLine(line);
+        let verifiedSources = [];
+        if (mediaFile) {
+            const formData = new FormData();
+            formData.append("media", mediaFile, mediaFile.name);
+            formData.append("message", question);
+            formData.append("history", JSON.stringify(assistantHistory));
+            const response = await fetch(window.hfApiUrl("/api/mohammad-ai/media"), {
+                method: "POST",
+                credentials: "include",
+                body: formData,
+                signal: requestController.signal
+            });
+            const payload = await response.json().catch(() => ({}));
+            if (!response.ok) {
+                const error = new Error(payload.error || `Media analysis failed (${response.status}).`);
+                error.status = response.status; error.payload = payload; throw error;
             }
-            pending += decoder.decode();
-            if (pending.trim()) appendLine(pending);
-        } finally {
-            reader.releaseLock();
+            if (Number.isSafeInteger(payload.credits)) window.dispatchEvent(new CustomEvent("cineora:credit-balance", { detail: { credits: payload.credits } }));
+            answerText = typeof payload.answer === "string" ? payload.answer.trim() : "";
+            verifiedSources = Array.isArray(payload.sources) ? payload.sources : [];
+        } else {
+            const response = await fetch(window.hfApiUrl("/api/mohammad-ai/chat"), {
+                method: "POST",
+                credentials: "include",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ message: question, history: assistantHistory }),
+                signal: requestController.signal
+            });
+            if (!response.ok) {
+                const payload = await response.json().catch(() => ({}));
+                const error = new Error(payload.error || `The request failed (${response.status}).`);
+                error.status = response.status; error.payload = payload; throw error;
+            }
+            if (!response.body) throw new Error("This browser cannot read the streamed response. Try another browser.");
+
+            const reader = response.body.getReader();
+            const decoder = new TextDecoder();
+            let pending = "";
+            let streamError = "";
+            const appendLine = (line) => {
+                if (!line.trim()) return;
+                const payload = JSON.parse(line);
+                if (typeof payload.token === "string") answerText += payload.token;
+                if (Array.isArray(payload.sources)) verifiedSources = payload.sources;
+                if (Number.isSafeInteger(payload.credits)) window.dispatchEvent(new CustomEvent("cineora:credit-balance", { detail: { credits: payload.credits } }));
+                if (typeof payload.error === "string") streamError = payload.error;
+                answer.querySelector(".mohammad-message-content").textContent = answerText || streamError;
+                answer.dataset.chatText = answerText || streamError;
+                assistantMessages.scrollTop = assistantMessages.scrollHeight;
+            };
+            try {
+                while (true) {
+                    const { done, value } = await reader.read();
+                    if (done) break;
+                    pending += decoder.decode(value, { stream: true });
+                    const lines = pending.split("\n");
+                    pending = lines.pop() || "";
+                    for (const line of lines) appendLine(line);
+                }
+                pending += decoder.decode();
+                if (pending.trim()) appendLine(pending);
+            } finally {
+                reader.releaseLock();
+            }
+            if (streamError) throw new Error(streamError);
         }
-        if (streamError) throw new Error(streamError);
-        if (!answerText) throw new Error("Mohammad AI bai amsa ba. Gwada sake aikawa.");
-        answer.textContent = `Mohammad AI: ${answerText}`;
+        if (!answerText) throw new Error("Mohammad AI did not return a response. Try again.");
+
+        answer.querySelector(".mohammad-message-content").textContent = answerText;
+        answer.dataset.chatText = answerText;
+        const safeSources = verifiedSources.filter((source) => {
+            try { return ["http:", "https:"].includes(new URL(source?.uri).protocol); }
+            catch { return false; }
+        }).slice(0, 8);
+        if (safeSources.length) {
+            const sourceList = document.createElement("section");
+            sourceList.className = "mohammad-source-list";
+            const heading = document.createElement("strong");
+            heading.textContent = "Verified search sources";
+            const list = document.createElement("ul");
+            safeSources.forEach((source) => {
+                const item = document.createElement("li");
+                const link = document.createElement("a");
+                link.href = new URL(source.uri).href;
+                link.target = "_blank";
+                link.rel = "noopener noreferrer";
+                link.textContent = String(source.title || new URL(source.uri).hostname).slice(0, 200);
+                item.appendChild(link);
+                list.appendChild(item);
+            });
+            sourceList.append(heading, list);
+            answer.appendChild(sourceList);
+        }
+        const voiceActions = answer.querySelector(".mohammad-message-actions");
+        if (voiceActions) voiceActions.hidden = false;
         assistantHistory = [
             ...assistantHistory,
-            { role: "user", content: question },
+            { role: "user", content: userText },
             { role: "assistant", content: answerText }
         ].slice(-8);
-        assistantRequestStatus.textContent = "";
-        // Speak the response using free browser-native TTS
-        speakText(answerText);
+        assistantRetryRequest = null;
+        assistantRetryButton.hidden = true;
+        assistantRequestStatus.textContent = "Response complete.";
+        if (mediaFile) {
+            assistantMediaInput.value = "";
+            updateAssistantAttachmentStatus();
+        }
     } catch (error) {
         if (error.name !== "AbortError") {
             answer.classList.add("error");
-            answer.textContent = `Mohammad AI bai amsa ba: ${error.message}`;
-            assistantRequestStatus.textContent = "An kasa kammala amsar. Za ka iya sake gwadawa.";
+            answer.querySelector(".mohammad-message-content").textContent = `Mohammad AI could not reply: ${error.message}`;
+            if (error.payload?.upgradeUrl) {
+                const upgradeLink = document.createElement("a"); upgradeLink.href = error.payload.upgradeUrl;
+                upgradeLink.className = "mohammad-upgrade-link"; upgradeLink.textContent = "Upgrade Account";
+                answer.appendChild(upgradeLink);
+            }
+            answer.dataset.chatText = error.message;
+            assistantRetryRequest = { question, mediaFile };
+            assistantRequestStatus.textContent = "The response failed. Check your connection and try again.";
+            assistantRetryButton.hidden = false;
         }
     } finally {
-        assistantController = null;
-        assistantSendButton.disabled = false;
+        if (assistantController === requestController) assistantController = null;
+        assistantMessages.setAttribute("aria-busy", "false");
+        assistantSendButton.disabled = !assistantAuthenticated;
     }
+}
+
+function updateAssistantAttachmentStatus() {
+    const file = assistantMediaInput.files?.[0];
+    assistantAttachmentStatus.textContent = file ? `Attached: ${file.name}` : "";
+    assistantClearAttachment.hidden = !file;
+}
+
+assistantMediaInput.addEventListener("change", updateAssistantAttachmentStatus);
+assistantClearAttachment.addEventListener("click", () => {
+    assistantMediaInput.value = "";
+    updateAssistantAttachmentStatus();
+    assistantMediaInput.focus();
+});
+assistantForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const question = assistantInput.value.trim();
+    const mediaFile = assistantMediaInput.files?.[0] || null;
+    if (!question && !mediaFile) {
+        assistantRequestStatus.textContent = "Write a message or attach an image/video first.";
+        assistantInput.focus();
+        return;
+    }
+    assistantRetryRequest = { question, mediaFile };
+    assistantInput.value = "";
+    void sendAssistantMessage({ question, mediaFile });
+});
+assistantRetryButton.addEventListener("click", () => {
+    if (assistantRetryRequest) void sendAssistantMessage({ ...assistantRetryRequest, saveUserMessage: false });
+});
+assistantInput.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && !event.shiftKey) {
+        event.preventDefault();
+        assistantForm.requestSubmit();
+    }
+});
+
+const assistantNewConversation = document.getElementById("assistantNewConversation");
+const assistantHistoryList = document.getElementById("assistantHistoryList");
+const assistantHistoryDetails = document.getElementById("assistantHistoryDetails");
+function renderAssistantHistory() {
+    if (!assistantHistoryList) return;
+    assistantHistoryList.replaceChildren();
+    if (!assistantSessionChats.length) {
+        assistantHistoryList.textContent = "Conversations from this session appear here.";
+        return;
+    }
+    assistantSessionChats.forEach((conversation, index) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "assistant-history-item";
+        button.dataset.conversationIndex = String(index);
+        button.textContent = conversation.title;
+        assistantHistoryList.appendChild(button);
+    });
+}
+assistantNewConversation?.addEventListener("click", () => {
+    const messages = [...assistantMessages.querySelectorAll(".chat-message")]
+        .map((message) => ({ role: message.dataset.chatRole || "assistant", text: message.dataset.chatText || message.textContent.replace(/^(Kai|Mohammad AI):\\s*/, "") }))
+        .filter((message) => message.text.trim());
+    const firstQuestion = messages.find((message) => message.role === "user")?.text || "New conversation";
+    if (messages.some((message) => message.role === "user")) {
+        assistantSessionChats.unshift({ title: firstQuestion.slice(0, 64), messages });
+        assistantSessionChats = assistantSessionChats.slice(0, 12);
+        renderAssistantHistory();
+    }
+    assistantController?.abort();
+    assistantController = null;
+    assistantRetryRequest = null;
+    assistantRetryButton.hidden = true;
+    assistantMediaInput.value = "";
+    updateAssistantAttachmentStatus();
+    assistantRequestStatus.textContent = "";
+    assistantMessages.setAttribute("aria-busy", "false");
+    stopAssistantAudio();
+    setAssistantSpeaking(false);
+    assistantHistory = [];
+    assistantMessages.replaceChildren(assistantWelcomeTemplate?.cloneNode(true) || document.createElement("div"));
+    if (assistantHistoryDetails) assistantHistoryDetails.open = false;
+    assistantHistorySidebar.classList.remove("is-open");
+    assistantHistoryToggle.setAttribute("aria-expanded", "false");
+    assistantInput.focus();
+});
+assistantHistoryList?.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-conversation-index]");
+    if (!button) return;
+    const conversation = assistantSessionChats[Number(button.dataset.conversationIndex)];
+    if (!conversation) return;
+    assistantController?.abort();
+    assistantController = null;
+    stopAssistantAudio();
+    assistantHistory = conversation.messages.slice(-8).map(({ role, text }) => ({ role: role === "user" ? "user" : "assistant", content: text }));
+    assistantMessages.replaceChildren();
+    conversation.messages.forEach(({ role, text }) => appendAssistantMessage(role, text));
+    if (assistantHistoryDetails) assistantHistoryDetails.open = false;
+    assistantHistorySidebar.classList.remove("is-open");
+    assistantHistoryToggle.setAttribute("aria-expanded", "false");
+});
+
+assistantMessages.addEventListener("click", (event) => {
+    const button = event.target.closest("[data-voice-action]");
+    if (!button) return;
+    const message = button.closest(".chat-message");
+    if (!message || message.dataset.chatRole !== "assistant") return;
+    const action = button.dataset.voiceAction;
+    void speakText(message.dataset.chatText, message, action === "replay");
+});
+
+assistantHistoryToggle.addEventListener("click", () => {
+    const isOpen = assistantHistorySidebar.classList.toggle("is-open");
+    assistantHistoryToggle.setAttribute("aria-expanded", String(isOpen));
+});
+
+const assistantSoundToggle = document.getElementById("assistantSoundToggle");
+assistantSoundToggle?.addEventListener("click", () => {
+    assistantSoundEnabled = !assistantSoundEnabled;
+    assistantSoundToggle.setAttribute("aria-pressed", String(assistantSoundEnabled));
+    assistantSoundToggle.setAttribute("aria-label", assistantSoundEnabled ? "Turn Murivo voice off" : "Turn Murivo voice on");
+    assistantSoundToggle.title = assistantSoundEnabled ? "Murivo voice on" : "Murivo voice off";
+    assistantSoundToggle.classList.toggle("is-muted", !assistantSoundEnabled);
+    if (!assistantSoundEnabled) {
+        stopAssistantAudio();
+        setAssistantSpeaking(false);
+    }
+});
+document.getElementById("assistantStopSound")?.addEventListener("click", () => {
+    stopAssistantAudio();
+    setAssistantSpeaking(false);
+});
+document.getElementById("assistantTestVoice")?.addEventListener("click", () => {
+    speakText("Assalamu Alaikum. Wannan gwajin muryar Mohammad AI ne.");
+});
+const assistantMicButton = document.getElementById("assistantMicButton");
+assistantMicButton?.addEventListener("click", () => {
+    const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!Recognition) {
+        assistantRequestStatus.textContent = "Voice input is not supported by this browser. You can type your message.";
+        assistantMicButton.disabled = true;
+        return;
+    }
+    const recognition = new Recognition();
+    recognition.lang = window.CINEORA?.i18n?.currentLanguage === "ha" ? "ha-NG" : "en-US";
+    recognition.interimResults = false;
+    recognition.maxAlternatives = 1;
+    assistantMicButton.disabled = true;
+    assistantMicButton.setAttribute("aria-pressed", "true");
+    assistantRequestStatus.textContent = "Listening…";
+    recognition.onresult = (event) => {
+        const transcript = event.results?.[0]?.[0]?.transcript;
+        if (transcript) {
+            assistantInput.value = [assistantInput.value.trim(), transcript].filter(Boolean).join(" ");
+            assistantInput.focus();
+            assistantRequestStatus.textContent = "Voice input added. Review and send when ready.";
+        }
+    };
+    recognition.onerror = () => { assistantRequestStatus.textContent = "Voice input could not be captured. You can type your message."; };
+    recognition.onend = () => {
+        assistantMicButton.disabled = false;
+        assistantMicButton.setAttribute("aria-pressed", "false");
+    };
+    try { recognition.start(); }
+    catch { assistantMicButton.disabled = false; assistantMicButton.setAttribute("aria-pressed", "false"); assistantRequestStatus.textContent = "Microphone could not start. Check browser permission."; }
 });
 
 const welcomeMessage = "Assalamu Alaikum! Barka da zuwa HAUSA FILM FINDER. Ni ne Mohammad AI, mataimakinka. Zan taimaka maka gano fina-finai, jarumai, studios da duk bayanan da kake bukata.";
@@ -858,6 +1609,11 @@ const toggleWelcomeMuteButton = document.getElementById("toggleWelcomeMute");
 const welcomeMuteLabel = document.getElementById("welcomeMuteLabel");
 const welcomeVoiceStatus = document.getElementById("welcomeVoiceStatus");
 const welcomeRecording = document.getElementById("welcomeRecording");
+const welcomeUiAvailable = Boolean(
+    replayWelcomeButton && toggleWelcomeMuteButton && welcomeMuteLabel &&
+    welcomeVoiceStatus && welcomeRecording
+);
+if (welcomeUiAvailable) {
 let welcomeMuted = false;
 let welcomeAutoAttempted = false;
 let welcomeActive = false;
@@ -877,20 +1633,14 @@ function updateWelcomeMuteControl() {
     toggleWelcomeMuteButton.setAttribute("aria-pressed", String(welcomeMuted));
     toggleWelcomeMuteButton.setAttribute(
         "aria-label",
-        welcomeMuted ? "Kunna sautin maraba" : "Kashe sautin maraba"
+        welcomeMuted ? "Play Welcome Message" : "Mute Welcome Sound"
     );
-    welcomeMuteLabel.textContent = welcomeMuted ? "Kunna sauti" : "Kashe sauti";
+    welcomeMuteLabel.textContent = welcomeMuted ? "Unmute" : "Mute";
 }
 
 function setWelcomeStatus(message, isError = false) {
     welcomeVoiceStatus.textContent = message;
     welcomeVoiceStatus.classList.toggle("error", isError);
-}
-
-function findHausaVoice() {
-    if (!("speechSynthesis" in window)) return null;
-    return window.speechSynthesis.getVoices()
-        .find((voice) => /^ha(?:[-_]|$)/i.test(voice.lang)) || null;
 }
 
 function stopWelcomePlayback() {
@@ -899,7 +1649,6 @@ function stopWelcomePlayback() {
     welcomeRequestPending = false;
     welcomeRecording.pause();
     welcomeRecording.currentTime = 0;
-    if ("speechSynthesis" in window) window.speechSynthesis.cancel();
 }
 
 function playRecordedWelcome(playbackId) {
@@ -917,7 +1666,7 @@ function playRecordedWelcome(playbackId) {
             welcomeRequestPending = false;
             welcomeActive = true;
             welcomeHasPlayed = true;
-            setWelcomeStatus("Ana kunna rikodin maraba da Hausa.");
+            setWelcomeStatus("Playing the Hausa welcome recording.");
         }).catch((error) => {
             welcomeRequestPending = false;
             showWelcomeRecordingError(error, playbackId);
@@ -926,7 +1675,7 @@ function playRecordedWelcome(playbackId) {
         welcomeRequestPending = false;
         welcomeActive = true;
         welcomeHasPlayed = true;
-        setWelcomeStatus("Ana kunna rikodin maraba da Hausa.");
+        setWelcomeStatus("Playing the Hausa welcome recording.");
     }
 }
 
@@ -934,62 +1683,26 @@ function showWelcomeRecordingError(error, playbackId) {
     if (playbackId !== welcomePlaybackId || welcomeMuted) return;
     welcomeActive = false;
     if (error?.name === "NotAllowedError") {
-        setWelcomeStatus("Browser ya hana autoplay. Taɓa ko danna Saurari maraba domin sauraro.", true);
+        setWelcomeStatus("Autoplay is blocked by your browser. Tap or click Listen to Welcome Message to play.", true);
         return;
     }
     setWelcomeStatus(
-        "Ba a samu muryar Hausa ba. Domin ƙara ingantaccen rikodi, saka hausa-welcome.mp3 a babban fayil ɗin assets.",
+        "Hausa welcome audio could not be found. Place hausa-welcome.mp3 in the assets folder.",
         true
     );
 }
 
 function startWelcome({ replay = false, firstInteraction = false } = {}) {
     if (welcomeMuted) {
-        setWelcomeStatus("An kashe sautin maraba. Kunna sauti kafin sauraro.");
+        setWelcomeStatus("Welcome sound is muted. Unmute it before listening.");
         return;
     }
     if (!replay && !firstInteraction && welcomeAutoAttempted) return;
     if (!replay && welcomeActive) return;
     if (!replay) welcomeAutoAttempted = true;
-
     stopWelcomePlayback();
     const playbackId = welcomePlaybackId;
-    const voice = findHausaVoice();
-    if (voice && "speechSynthesis" in window && "SpeechSynthesisUtterance" in window) {
-        const utterance = new SpeechSynthesisUtterance(welcomeMessage);
-        utterance.lang = voice.lang;
-        utterance.voice = voice;
-        utterance.rate = 0.92;
-        utterance.onstart = () => {
-            if (playbackId !== welcomePlaybackId || welcomeMuted) return;
-            welcomeRequestPending = false;
-            welcomeActive = true;
-            welcomeHasPlayed = true;
-            setWelcomeStatus(`Ana maraba da kai da murya ${voice.name} ta Hausa.`);
-        };
-        utterance.onend = () => {
-            if (playbackId !== welcomePlaybackId || welcomeMuted) return;
-            welcomeRequestPending = false;
-            welcomeActive = false;
-            setWelcomeStatus("An gama muryar maraba. Za ka iya sake sauraro.");
-        };
-        utterance.onerror = (event) => {
-            if (playbackId !== welcomePlaybackId || welcomeMuted ||
-                event.error === "canceled" || event.error === "interrupted") return;
-            welcomeRequestPending = false;
-            welcomeActive = false;
-            playRecordedWelcome(playbackId);
-        };
-        try {
-            welcomeRequestPending = true;
-            window.speechSynthesis.speak(utterance);
-            return;
-        } catch {
-            welcomeRequestPending = false;
-            playRecordedWelcome(playbackId);
-            return;
-        }
-    }
+    welcomeRequestPending = true;
     playRecordedWelcome(playbackId);
 }
 
@@ -1009,22 +1722,14 @@ welcomeFirstInteractionHandler = () => {
 document.addEventListener("pointerdown", welcomeFirstInteractionHandler);
 document.addEventListener("keydown", welcomeFirstInteractionHandler);
 
-if ("speechSynthesis" in window) {
-    window.speechSynthesis.addEventListener("voiceschanged", () => {
-        if (!welcomeMuted && !welcomeHasPlayed && !welcomeRequestPending && findHausaVoice()) {
-            startWelcome({ firstInteraction: true });
-        }
-    });
-}
-
 welcomeRecording.addEventListener("ended", () => {
     welcomeActive = false;
-    setWelcomeStatus("An gama muryar maraba. Za ka iya sake sauraro.");
+    setWelcomeStatus("The welcome message has finished. You can listen again.");
 });
 welcomeRecording.addEventListener("error", () => {
     if (welcomeMuted || welcomeActive) return;
     setWelcomeStatus(
-        "Ba a samu muryar Hausa ba. Domin ƙara ingantaccen rikodi, saka hausa-welcome.mp3 a babban fayil ɗin assets.",
+        "Hausa welcome audio could not be found. Place hausa-welcome.mp3 in the assets folder.",
         true
     );
 });
@@ -1042,13 +1747,13 @@ toggleWelcomeMuteButton.addEventListener("click", () => {
     try {
         localStorage.setItem("hf-welcome-muted", String(welcomeMuted));
     } catch {
-        setWelcomeStatus("An canja sauti amma browser bai iya adana zaɓin ba.", true);
+        setWelcomeStatus("Sound setting changed, but the browser could not save your preference.", true);
     }
     if (welcomeMuted) {
         stopWelcomePlayback();
-        setWelcomeStatus("An kashe sautin maraba.");
+        setWelcomeStatus("Welcome sound is muted.");
     } else {
-        setWelcomeStatus("An kunna sauti. Danna Saurari maraba domin sake sauraro.");
+        setWelcomeStatus("Sound is on. Click Listen to Welcome Message to play it again.");
     }
 });
 updateWelcomeMuteControl();
@@ -1059,47 +1764,248 @@ window.addEventListener("hf:server-config-changed", () => {
     void loadMerlinEpisodes();
 });
 if (welcomeMuted) {
-    setWelcomeStatus("An kashe sautin maraba. Za ka iya kunna shi a kowane lokaci.");
+    setWelcomeStatus("Welcome sound is muted. You can turn it on at any time.");
 } else {
     startWelcome();
+}
+}
+
+if (!welcomeUiAvailable) {
+    window.addEventListener("hf:server-config-changed", () => {
+        void loadMovies();
+        void loadMerlinEpisodes();
+    });
 }
 
 loadMovies();
 loadMerlinEpisodes();
 
-// HFF SIX-SCREEN NAVIGATION
+// CINEORA MOBILE APP NAVIGATION
+function cineoraUnauthenticatedRoute(name, routeId, authResolved, authenticated) {
+    if (!authResolved || authenticated) return null;
+    if (["home", "movies", "mohammad"].includes(name)) return null;
+    if (name === "more" && routeId === "accountArea") return null;
+    return { name: "more", routeId: "accountArea" };
+}
+
 (() => {
     const main = document.querySelector("main");
     if (!main || document.querySelector("[data-app-screen]")) return;
 
     const screens = {
-        home: ["#home", ".promo-section"],
-        movies: ["#movieDetailSection", "#movies", "#history", "#merlinCollection"],
-        search: [".search-section", "#identify"],
-        community: ["#accountArea", "#community", "#create-post", "#chat", "#notifications", "#profile"],
+        home: ["#home", ".cineora-home-features", ".promo-section", "#homeDiscover"],
+        movies: [".search-section", "#identify", "#movieDetailSection", "#movies", "#merlinCollection"],
         mohammad: ["#mohammad"],
-        settings: ["#serverSettings"]
+        community: ["#community"],
+        chat: ["#chat"],
+        more: ["#moreHome", "#accountArea", "#notifications", "#profile", "#connectionsPanel", "#savedContentPanel", "#creatorDashboard", "#studioUploaderSection", "#helpPanel", "#aboutPanel", "#preferencesPanel", "#history", "#serverSettings", "#localPlayer"]
+    };
+
+    const screenLabels = {
+        home: { en: "Home", ha: "Gida" },
+        movies: { en: "Discover", ha: "Bincike" },
+        history: { en: "History", ha: "Tarihi" },
+        profile: { en: "Profile", ha: "Bayanan Asusu" },
+        create: { en: "Create", ha: "Ƙirƙira" },
+        mohammad: { en: "Mohammad AI", ha: "Mohammad AI" },
+        community: { en: "Community", ha: "Al'umma" },
+        chat: { en: "Chat", ha: "Hira" },
+        more: { en: "More", ha: "Ƙari" }
     };
 
     const labels = {
-        home: "Gida",
-        movies: "Movies",
-        search: "Search",
-        community: "Community",
-        mohammad: "Mohammad AI",
-        settings: "Settings"
+        home: screenLabels.home.en,
+        movies: screenLabels.movies.en,
+        history: screenLabels.history.en,
+        community: screenLabels.community.en,
+        create: screenLabels.create.en,
+        chat: screenLabels.chat.en,
+        mohammad: screenLabels.mohammad.en,
+        profile: screenLabels.profile.en,
+        more: screenLabels.more.en
+    };
+    const navigationText = {
+        en: {
+            home: "Home",
+            movies: "Discover",
+            history: "History",
+            create: "Create",
+            profile: "Profile",
+            community: "Community",
+            chat: "Chat",
+            mohammad: "Mohammad AI",
+            more: "More",
+            account: "Account",
+            appSettings: "MORE & SETTINGS",
+            settingsTitle: "More & Settings",
+            settingsDescription: "Manage server settings and local playback.",
+            server: "Server Settings"
+        },
+        ha: {
+            home: "Gida",
+            movies: "Bincike",
+            history: "Tarihi",
+            create: "Ƙirƙira",
+            profile: "Bayanan Asusu",
+            community: "Al'umma",
+            chat: "Hira",
+            mohammad: "Mohammad AI",
+            more: "Ƙari",
+            account: "Asusu",
+            appSettings: "SAITUNAN APP",
+            settingsTitle: "Saitunan App",
+            settingsDescription: "Saita haɗin server na HAUSA FILM FINDER AI.",
+            server: "Saitunan Server"
+        }
     };
 
     const icons = {
-        home: "⌂",
-        movies: "▣",
-        search: "⌕",
-        community: "◉",
-        mohammad: "✦",
-        settings: "⚙"
+        home: "<svg viewBox='0 0 24 24' focusable='false'><path d='m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-6v-7h-4v7H4a1 1 0 0 1-1-1z'/></svg>",
+        movies: "<svg viewBox='0 0 24 24' focusable='false'><rect x='3' y='4' width='18' height='16' rx='2'/><path d='M7 4v4m5-4v4m5-4v4M7 16v4m5-4v4m5-4v4'/></svg>",
+        history: "<svg viewBox='0 0 24 24' focusable='false'><path d='M3 12a9 9 0 1 0 2.65-6.36L3 8'/><path d='M3 3v5h5m4-1v5l3 2'/></svg>",
+        profile: "<svg viewBox='0 0 24 24' focusable='false'><circle cx='12' cy='8' r='4'/><path d='M4 21a8 8 0 0 1 16 0'/></svg>",
+        create: "<svg viewBox='0 0 24 24' focusable='false'><path d='M12 5v14M5 12h14'/></svg>",
+        mohammad: "<svg viewBox='0 0 24 24' focusable='false'><rect x='5' y='7' width='14' height='13' rx='3'/><path d='M12 3v4M9 12h.01M15 12h.01M9 16h6M3 12h2m14 0h2'/></svg>",
+        community: "<svg viewBox='0 0 24 24' focusable='false'><circle cx='9' cy='8' r='3'/><circle cx='17' cy='9' r='2.5'/><path d='M3 20v-2a6 6 0 0 1 12 0v2zm13-6a5 5 0 0 1 5 5v1h-4'/></svg>",
+        chat: "<svg viewBox='0 0 24 24' focusable='false'><path d='M4 5h16v12H9l-5 4z'/><path d='M8 10h8m-8 4h5'/></svg>",
+        more: "<svg viewBox='0 0 24 24' focusable='false'><circle cx='5' cy='12' r='1'/><circle cx='12' cy='12' r='1'/><circle cx='19' cy='12' r='1'/></svg>"
     };
 
     const wrappers = {};
+
+    const moreHome = document.createElement("section");
+    moreHome.id = "moreHome";
+    moreHome.className = "social-section more-home";
+    moreHome.innerHTML = "<header class='more-home-heading'><p class='eyebrow'>CINEORA 2090</p><h1>More</h1><p>Your account, creator tools, and app settings.</p></header><nav class='more-destination-grid' aria-label='More destinations'></nav>";
+    const moreGrid = moreHome.querySelector(".more-destination-grid");
+    const upgradePanel = document.createElement("section");
+    upgradePanel.id = "upgrade";
+    upgradePanel.className = "upgrade-credit-panel social-section";
+    upgradePanel.innerHTML = "<p class='eyebrow'>CINEORA CREDITS</p><h2>Upgrade Account</h2><p>Your Credits: <strong id='upgradeCreditBalance'>0</strong></p><p>Credits are used for successful Mohammad AI responses. Film searches have a separate daily limit.</p><h3>Credit Packages</h3><div class='credit-package-grid'><article><strong>25 credits</strong><span>25 AI responses at the current cost</span><button type='button' disabled>Buy credits</button></article><article><strong>100 credits</strong><span>100 AI responses at the current cost</span><button type='button' disabled>Buy credits</button></article><article><strong>500 credits</strong><span>500 AI responses at the current cost</span><button type='button' disabled>Buy credits</button></article></div><p class='usage-hint'>Payments are not connected. Purchases are disabled, and no credits are added from this page.</p>";
+    moreHome.appendChild(upgradePanel);
+    const moreItems = [
+        ["profile", "◉", "Profile & Settings", "Edit your profile and manage privacy."],
+        ["notifications", "♧", "Notifications", "Review updates and follow requests."],
+        ["connections", "◎", "Connections", "Manage followers, studios, and blocked users."],
+        ["saved-content", "♡", "Saved Content", "Return to your favorite movies."],
+        ["creator-studio", "▤", "Creator Studio", "Review views and post performance."],
+        ["upload-center", "⇧", "Upload Center", "Upload to studios assigned to your account."],
+        ["preferences", "⚙", "App Preferences", "Choose an available display language."],
+        ["history", "◷", "Watch History", "Continue watching your recent movies."],
+        ["localPlayer", "▷", "Device Video Player", "Play a video stored on this device."],
+        ["serverSettings", "⚙", "Server Settings", "Configure the app's existing server connection."],
+        ["help", "?", "Help & Support", "Find the right place to ask for help."],
+        ["about", "✦", "About CINEORA", "Learn about the CINEORA community."]
+    ];
+    for (const [destination, icon, title, description] of moreItems) {
+        const link = document.createElement("a");
+        link.className = "more-destination-card";
+        link.href = `#${destination}`;
+        link.dataset.moreLink = destination;
+        if (destination === "upload-center") { link.id = "moreUploadCenterLink"; link.hidden = true; }
+        const mark = document.createElement("span"); mark.className = "more-destination-icon"; mark.setAttribute("aria-hidden", "true"); mark.textContent = icon;
+        const copy = document.createElement("span"); copy.className = "more-destination-copy";
+        const heading = document.createElement("strong"); heading.textContent = title;
+        const text = document.createElement("small"); text.textContent = description;
+        copy.append(heading, text); link.append(mark, copy); moreGrid.appendChild(link);
+    }
+    const upgradeLink = document.createElement("a"); upgradeLink.className = "more-destination-card";
+    upgradeLink.href = "#upgrade"; upgradeLink.dataset.moreLink = "upgrade";
+    upgradeLink.innerHTML = "<span class='more-destination-icon' aria-hidden='true'>✦</span><span class='more-destination-copy'><strong>Upgrade Account</strong><small>View your credits and available packages.</small></span>";
+    moreGrid.appendChild(upgradeLink);
+    const logoutCard = document.createElement("button");
+    logoutCard.type = "button"; logoutCard.className = "more-destination-card more-logout"; logoutCard.dataset.action = "account-logout"; logoutCard.hidden = true;
+    logoutCard.innerHTML = "<span class='more-destination-icon' aria-hidden='true'>↗</span><span class='more-destination-copy'><strong>Log Out</strong><small>Securely end your CINEORA session.</small></span>";
+    moreGrid.appendChild(logoutCard);
+
+    const profileColumns = document.querySelector("#profile .profile-columns");
+    if (profileColumns) {
+        const columns = [...profileColumns.children];
+        const savedPanel = document.createElement("section");
+        savedPanel.id = "savedContentPanel"; savedPanel.className = "social-section account-destination";
+        savedPanel.dataset.authSection = ""; savedPanel.dataset.moreDestination = ""; savedPanel.hidden = true;
+        savedPanel.innerHTML = "<div class='section-heading'><div><p class='eyebrow'>YOUR COLLECTION</p><h2>Saved Content</h2></div></div><p class='account-section-intro'>Movies you saved from Discover.</p><p class='form-hint'>Saved posts and reviews are not available in this account yet.</p>";
+        const savedMovies = columns[0]?.querySelector("#favoriteMovies");
+        if (savedMovies) savedPanel.insertBefore(savedMovies, savedPanel.querySelector(".form-hint"));
+        savedPanel.querySelector(".form-hint").before(Object.assign(document.createElement("h3"), { textContent: "Favorite Movies" }));
+
+        const connectionsPanel = document.createElement("section");
+        connectionsPanel.id = "connectionsPanel"; connectionsPanel.className = "social-section account-destination";
+        connectionsPanel.dataset.authSection = ""; connectionsPanel.dataset.moreDestination = ""; connectionsPanel.hidden = true;
+        connectionsPanel.innerHTML = "<div class='section-heading'><div><p class='eyebrow'>YOUR COMMUNITY</p><h2>Connections</h2></div></div><div class='account-card-grid'><section class='account-subcard'><h3>Follow Requests</h3><div id='followRequestList' class='people-list' aria-live='polite'>Follow requests will appear here.</div></section></div>";
+        const connectionsGrid = connectionsPanel.querySelector(".account-card-grid");
+        for (const index of [1, 2, 3]) {
+            const panel = columns[index];
+            if (!panel) continue;
+            panel.classList.add("account-subcard");
+            if (index === 1) panel.querySelector("h3").textContent = "Studios You Follow";
+            if (index === 2) panel.querySelector("h3").textContent = "Followers & Following";
+            connectionsGrid.appendChild(panel);
+        }
+        profileColumns.after(savedPanel, connectionsPanel);
+        profileColumns.remove();
+    }
+
+    const profile = document.getElementById("profile");
+    if (profile) {
+        profile.dataset.moreDestination = "";
+        const intro = document.createElement("p"); intro.className = "account-section-intro";
+        intro.textContent = "Manage your profile details and the privacy controls available to your account.";
+        profile.querySelector(".section-heading")?.after(intro);
+        const previewButton = document.createElement("button"); previewButton.type = "button";
+        previewButton.className = "secondary-button"; previewButton.dataset.action = "preview-own-profile";
+        previewButton.textContent = "Public Profile Preview";
+        profile.querySelector("#profileForm")?.prepend(previewButton);
+        const privacyLabel = profile.querySelector('[name="isPrivate"]')?.closest("label");
+        const privacyHeading = document.createElement("h3"); privacyHeading.className = "account-subheading"; privacyHeading.textContent = "Privacy & Security";
+        privacyLabel?.before(privacyHeading);
+        const messageLabel = profile.querySelector('[name="messagePolicy"]')?.closest("label");
+        if (messageLabel) messageLabel.classList.add("account-message-policy");
+        const sessionInfo = document.getElementById("sessionInfo");
+        if (sessionInfo) profile.insertBefore(sessionInfo, profile.querySelector("#publicProfile"));
+    }
+
+    const destinations = [
+        ["notifications", "NOTIFICATIONS", "Notifications"],
+        ["creatorDashboard", "CREATOR STUDIO", "Creator Studio"],
+        ["studioUploaderSection", "UPLOAD CENTER", "Studio Upload Center"]
+    ];
+    for (const [id, eyebrow, title] of destinations) {
+        const section = document.getElementById(id);
+        if (!section) continue;
+        section.dataset.moreDestination = "";
+        section.classList.add("social-section", "account-destination");
+        if (id === "creatorDashboard") {
+            section.dataset.authSection = "";
+            const heading = section.querySelector(".section-heading");
+            if (heading?.querySelector(".eyebrow")) heading.querySelector(".eyebrow").textContent = eyebrow;
+            if (heading?.querySelector("h2")) heading.querySelector("h2").textContent = title;
+            section.querySelector("#creatorDashboardStatus")?.before(Object.assign(document.createElement("p"), { className: "account-section-intro", textContent: "Performance from the existing creator analytics." }));
+        } else if (id === "studioUploaderSection") {
+            section.dataset.uploadAuthorized = "false";
+            section.querySelector(".eyebrow") && (section.querySelector(".eyebrow").textContent = eyebrow);
+            section.querySelector("h2") && (section.querySelector("h2").textContent = title);
+            section.querySelector(".section-heading")?.after(Object.assign(document.createElement("p"), { className: "account-section-intro", textContent: "Upload movies only to studios assigned to your account." }));
+        }
+    }
+    const accountArea = document.getElementById("accountArea");
+    if (accountArea) accountArea.dataset.moreDestination = "";
+    for (const id of ["history", "serverSettings", "localPlayer"]) {
+        const panel = document.getElementById(id);
+        if (panel) { panel.dataset.moreDestination = ""; panel.classList.add("account-destination"); }
+    }
+    const siteFooter = document.querySelector(".site-footer");
+    if (siteFooter) moreHome.appendChild(siteFooter);
+    const helpPanel = document.createElement("section");
+    helpPanel.id = "helpPanel"; helpPanel.className = "social-section account-destination"; helpPanel.dataset.moreDestination = "";
+    helpPanel.innerHTML = "<div class='section-heading'><div><p class='eyebrow'>SUPPORT</p><h2>Help &amp; Support</h2></div></div><p>For account, privacy, or studio access questions, contact the CINEORA administrator through your organization’s existing support channel.</p>";
+    const aboutPanel = document.createElement("section");
+    aboutPanel.id = "aboutPanel"; aboutPanel.className = "social-section account-destination"; aboutPanel.dataset.moreDestination = "";
+    aboutPanel.innerHTML = "<div class='section-heading'><div><p class='eyebrow'>ABOUT</p><h2>About CINEORA</h2></div></div><p>CINEORA helps you discover films, connect with creators, and share your movie community.</p>";
+    const preferencesPanel = document.createElement("section");
+    preferencesPanel.id = "preferencesPanel"; preferencesPanel.className = "social-section account-destination"; preferencesPanel.dataset.moreDestination = "";
+    preferencesPanel.innerHTML = "<div class='section-heading'><div><p class='eyebrow'>APP PREFERENCES</p><h2>Language</h2></div></div><label class='account-preference-control' for='profileLanguageSelect'>Display language<select id='profileLanguageSelect'><option value='en'>English</option><option value='ha'>Hausa</option></select></label><p class='form-hint'>Theme and additional accessibility controls are not available in this version.</p>";
+    main.append(moreHome, helpPanel, aboutPanel, preferencesPanel);
 
     Object.entries(screens).forEach(([name, selectors]) => {
         const wrapper = document.createElement("div");
@@ -1115,13 +2021,52 @@ loadMerlinEpisodes();
         });
     });
 
-    const settings = wrappers.settings;
+    const discoverCollections = wrappers.home.querySelectorAll(
+        "#homeLatestHeading, #homeHausaHeading, #homeContinueHeading, #homeMerlinHeading, #homeStudiosHeading, #homeCategoriesHeading"
+    );
+    const collections = new Set();
+    discoverCollections.forEach(heading => {
+        const collection = heading.closest(".home-collection-block");
+        if (collection) collections.add(collection);
+    });
+    const collectionsPanel = document.createElement("div");
+    collectionsPanel.className = "discover-collections";
+    const identifySection = wrappers.movies.querySelector("#identify");
+    if (identifySection) wrappers.movies.insertBefore(collectionsPanel, identifySection);
+    else wrappers.movies.appendChild(collectionsPanel);
+    const homeDiscovery = wrappers.home.querySelector("#homeDiscover");
+    const compactLayout = window.matchMedia("(max-width: 899px)");
+    function syncDiscoveryCollections() {
+        if (compactLayout.matches) {
+            collections.forEach(collection => collectionsPanel.appendChild(collection));
+            return;
+        }
+        if (!homeDiscovery) return;
+        const featurePanels = homeDiscovery.querySelector(".home-feature-panels");
+        const categoryCollection = [...collections].find(collection =>
+            collection.querySelector("#homeCategoriesHeading")
+        );
+        collections.forEach(collection => {
+            if (collection === categoryCollection || !featurePanels) return;
+            homeDiscovery.insertBefore(collection, featurePanels);
+        });
+        if (categoryCollection) homeDiscovery.appendChild(categoryCollection);
+    }
+    syncDiscoveryCollections();
+    if (compactLayout.addEventListener) {
+        compactLayout.addEventListener("change", syncDiscoveryCollections);
+    } else {
+        compactLayout.addListener(syncDiscoveryCollections);
+    }
+
+    const settings = wrappers.more;
     const settingsHeading = document.createElement("div");
+    settingsHeading.id = "moreSettingsHeading";
     settingsHeading.className = "section-heading";
     settingsHeading.innerHTML =
         "<div><p class='eyebrow'>APP SETTINGS</p><h2>Saitunan App</h2></div>" +
         "<p>Saita haɗin server na HAUSA FILM FINDER AI.</p>";
-    settings.prepend(settingsHeading);
+    moreHome.appendChild(settingsHeading);
 
     const headerNav = document.querySelector(".site-header nav");
     const bottomNav = document.querySelector(".bottom-nav");
@@ -1132,6 +2077,17 @@ loadMerlinEpisodes();
         nav.innerHTML = "";
 
         Object.entries(labels).forEach(([name, label]) => {
+            if (name === "create" && !isBottom) return;
+            if (name === "create" && isBottom) {
+                const create = document.createElement("button");
+                create.type = "button";
+                create.className = "bottom-nav-create";
+                create.dataset.openCreator = "true";
+                create.setAttribute("aria-label", label);
+                create.innerHTML = "<span class='nav-icon' aria-hidden='true'>" + icons.create + "</span><span>" + label + "</span>";
+                nav.appendChild(create);
+                return;
+            }
             const link = document.createElement("a");
             link.href = "#" + name;
             link.dataset.screen = name;
@@ -1139,7 +2095,7 @@ loadMerlinEpisodes();
             if (isBottom) {
                 link.setAttribute("aria-label", label);
                 link.innerHTML =
-                    "<span aria-hidden='true'>" + icons[name] + "</span>" +
+                "<span class='nav-icon' aria-hidden='true'>" + icons[name] + "</span>" +
                     "<span>" + label + "</span>";
             } else {
                 link.textContent = label;
@@ -1149,37 +2105,72 @@ loadMerlinEpisodes();
         });
     }
 
-    buildNavigation(headerNav, false);
-    buildNavigation(bottomNav, true);
-
     const accountLink = document.getElementById("headerAccountLink");
-    if (accountLink) {
-        accountLink.href = "#community";
-        accountLink.textContent = "Asusu";
+    if (accountLink) accountLink.href = "#profile";
+    function refreshNavigationLanguage() {
+        const language = window.CINEORA?.i18n?.currentLanguage === "ha" ? "ha" : "en";
+        const text = navigationText[language];
+        const profileLanguage = document.getElementById("profileLanguageSelect");
+        if (profileLanguage) profileLanguage.value = language;
+        Object.keys(labels).forEach(name => {
+            labels[name] = text[name];
+        });
+        buildNavigation(headerNav, false);
+        buildNavigation(bottomNav, true);
+        if (accountLink) accountLink.textContent = text.account;
+        const adminLink = document.querySelector(".admin-link");
+        if (adminLink) adminLink.textContent = language === "ha" ? "Gudanarwa" : "Admin";
+        const heading = document.getElementById("moreSettingsHeading");
+        if (heading) {
+            heading.innerHTML =
+                "<div><p class='eyebrow'>" + text.appSettings +
+                "</p><h2>" + text.settingsTitle + "</h2></div>" +
+                "<p>" + text.settingsDescription + "</p>";
+        }
+        const serverSummary = document.querySelector("#serverSettings summary");
+        if (serverSummary) serverSummary.textContent = text.server;
     }
-
-    const serverSummary = document.querySelector("#serverSettings summary");
-    if (serverSummary) serverSummary.textContent = "Haɗin Server";
+    refreshNavigationLanguage();
+    document.addEventListener("cineora:languagechange", refreshNavigationLanguage);
+    document.getElementById("profileLanguageSelect")?.addEventListener("change", (event) => {
+        window.CINEORA?.i18n?.setLanguage?.(event.currentTarget.value);
+    });
 
     const screenAliases = {
-        accountArea: "community",
+        accountArea: "more",
         community: "community",
         "create-post": "community",
-        chat: "community",
-        notifications: "community",
-        profile: "community",
-        history: "movies",
+        chat: "chat",
+        notifications: "more",
+        profile: "more",
+        upgrade: "more",
+        connections: "more",
+        "saved-content": "more",
+        "creator-studio": "more",
+        "upload-center": "more",
+        help: "more",
+        about: "more",
+        preferences: "more",
+        history: "more",
+        localPlayer: "more",
+        serverSettings: "more",
         merlinCollection: "movies",
         movieDetailSection: "movies",
-        identify: "search",
-        "search-section": "search",
-        serverSettings: "settings"
+        identify: "movies",
+        search: "movies",
+        "search-section": "movies",
+        serverSettings: "more",
+        localPlayer: "more",
+        settings: "more",
+        player: "more"
     };
+    let authResolved = false;
+    let routeAuthenticated = false;
 
     function screenFromHash(hash) {
         const id = (hash || "").replace(/^#/, "");
-        if (labels[id]) return id;
         if (screenAliases[id]) return screenAliases[id];
+        if (labels[id]) return id;
 
         const target = document.getElementById(id);
         const wrapper = target && target.closest("[data-app-screen]");
@@ -1187,14 +2178,49 @@ loadMerlinEpisodes();
     }
 
     function activateScreen(name, targetId, updateUrl) {
+        let routeId = targetId || (location.hash.startsWith("#") ? location.hash.slice(1) : "");
+        const redirect = cineoraUnauthenticatedRoute(name, routeId, authResolved, routeAuthenticated);
+        if (redirect) {
+            name = redirect.name;
+            routeId = redirect.routeId;
+            updateUrl = false;
+            if (location.hash !== `#${routeId}`) history.replaceState(null, "", `#${routeId}`);
+            const loginStatus = document.getElementById("loginStatus");
+            if (loginStatus) {
+                loginStatus.textContent = "Sign in to access this page.";
+                loginStatus.classList.remove("error");
+            }
+        }
         if (!wrappers[name]) name = "home";
 
         Object.entries(wrappers).forEach(([screenName, wrapper]) => {
             wrapper.hidden = screenName !== name;
         });
 
+        if (name === "more") {
+            const destinationAliases = {
+                connections: "connectionsPanel",
+                "saved-content": "savedContentPanel",
+                "creator-studio": "creatorDashboard",
+                "upload-center": "studioUploaderSection",
+                help: "helpPanel",
+                about: "aboutPanel",
+                preferences: "preferencesPanel",
+                history: "history",
+                localPlayer: "localPlayer",
+                serverSettings: "serverSettings"
+            };
+            const destinationId = destinationAliases[routeId] || routeId;
+            const selected = wrappers.more.querySelector(`#${CSS.escape(destinationId || "moreHome")}`);
+            wrappers.more.querySelectorAll("[data-more-destination]").forEach((panel) => {
+                panel.hidden = panel !== selected;
+            });
+            moreHome.hidden = Boolean(selected && selected !== moreHome);
+        }
+
         document.querySelectorAll("[data-screen]").forEach(link => {
-            const active = link.dataset.screen === name;
+            const routeIsDirectNavigation = Object.hasOwn(labels, routeId);
+            const active = link.dataset.screen === (name === "more" && routeIsDirectNavigation ? routeId : name);
             link.classList.toggle("active", active);
 
             if (active) link.setAttribute("aria-current", "page");
@@ -1208,7 +2234,8 @@ loadMerlinEpisodes();
             }
         }
 
-        const target = targetId && document.getElementById(targetId);
+        const targetAliases = { connections: "connectionsPanel", "saved-content": "savedContentPanel", "creator-studio": "creatorDashboard", "upload-center": "studioUploaderSection", help: "helpPanel", about: "aboutPanel", preferences: "preferencesPanel" };
+        const target = routeId && document.getElementById(targetAliases[routeId] || routeId);
         if (target && target !== wrappers[name] && !target.hidden) {
             target.scrollIntoView({ behavior: "smooth", block: "start" });
         } else {
@@ -1238,5 +2265,140 @@ loadMerlinEpisodes();
         activateScreen(screenFromHash(location.hash), null, false);
     });
 
+    window.addEventListener("hf:auth", (event) => {
+        authResolved = true;
+        routeAuthenticated = Boolean(event.detail?.authenticated);
+        activateScreen(screenFromHash(location.hash), null, false);
+    });
+
     activateScreen(screenFromHash(location.hash), null, false);
+})();
+
+// CINEORA LOCAL MX PLAYER
+(() => {
+    "use strict";
+    const picker = document.getElementById("localVideoPicker");
+    const video = document.getElementById("localVideoElement");
+    const speed = document.getElementById("localPlaybackSpeed");
+    const brightness = document.getElementById("localBrightness");
+    const brightnessValue = document.getElementById("localBrightnessValue");
+    const fullscreenButton = document.getElementById("localFullscreenButton");
+    const status = document.getElementById("localPlayerStatus");
+    const controls = document.querySelector("#localPlayer .local-player-controls");
+    if (!picker || !video || !speed || !brightness || !brightnessValue || !fullscreenButton || !status || !controls) {
+        return;
+    }
+    let currentObjectUrl = null;
+    let currentResumeKey = null;
+    let lastSavedAt = 0;
+    const supportedExtensions = /\.(mp4|mkv|mov|webm|avi|m4v|3gp|mpeg|mpg)$/i;
+    function showStatus(message) {
+        status.textContent = message;
+    }
+    function savePosition(force = false) {
+        if (!currentResumeKey || !Number.isFinite(video.currentTime)) return;
+        const now = Date.now();
+        if (!force && now - lastSavedAt < 5000) return;
+        try {
+            if (video.ended || video.currentTime < 2) {
+                localStorage.removeItem(currentResumeKey);
+            } else {
+                localStorage.setItem(currentResumeKey, String(video.currentTime));
+            }
+            lastSavedAt = now;
+        } catch (error) {
+            // A kashe ajiyar ci gaba idan localStorage bai samu ba.
+        }
+    }
+    function releaseCurrentVideo() {
+        savePosition(true);
+        video.pause();
+        if (currentObjectUrl) {
+            URL.revokeObjectURL(currentObjectUrl);
+            currentObjectUrl = null;
+        }
+        video.removeAttribute("src");
+        video.load();
+        currentResumeKey = null;
+    }
+    picker.addEventListener("change", () => {
+        const file = picker.files && picker.files[0];
+        if (!file) return;
+        const isVideo = file.type.startsWith("video/") ||
+            supportedExtensions.test(file.name);
+        if (!isVideo) {
+            showStatus("Ba a gane wannan a matsayin fayil ɗin bidiyo ba. Ka zaɓi bidiyo.");
+            picker.value = "";
+            return;
+        }
+        releaseCurrentVideo();
+        currentResumeKey = "cineora-local-video:" +
+            encodeURIComponent(file.name) + ":" +
+            file.size + ":" + file.lastModified;
+        let resumeAt = 0;
+        try {
+            resumeAt = Number(localStorage.getItem(currentResumeKey)) || 0;
+        } catch (error) {
+            resumeAt = 0;
+        }
+        currentObjectUrl = URL.createObjectURL(file);
+        video.src = currentObjectUrl;
+        video.hidden = false;
+        controls.hidden = false;
+        video.playbackRate = Number(speed.value) || 1;
+        video.style.filter = "brightness(" + (Number(brightness.value) || 100) + "%)";
+        brightnessValue.textContent = brightness.value + "%";
+        video.load();
+        showStatus("An zaɓi: " + file.name + " — ana buɗe bidiyo...");
+        video.onloadedmetadata = () => {
+            if (resumeAt > 0 && resumeAt < video.duration - 2) {
+                video.currentTime = resumeAt;
+                showStatus("An buɗe " + file.name + ". Za ka ci gaba daga inda ka tsaya.");
+            } else {
+                showStatus("An buɗe " + file.name + ". Danna Play domin kallo.");
+            }
+        };
+    });
+    speed.addEventListener("change", () => {
+        video.playbackRate = Number(speed.value) || 1;
+        video.style.filter = "brightness(" + (Number(brightness.value) || 100) + "%)";
+        brightnessValue.textContent = brightness.value + "%";
+        showStatus("An saita saurin bidiyo zuwa " + speed.value + "x.");
+    });
+    brightness.addEventListener("input", () => {
+        const value = Number(brightness.value) || 100;
+        video.style.filter = "brightness(" + value + "%)";
+        brightnessValue.textContent = value + "%";
+        showStatus("An saita hasken bidiyo zuwa " + value + "%.");
+    });    video.addEventListener("timeupdate", () => savePosition(false));
+    video.addEventListener("pause", () => savePosition(true));
+    video.addEventListener("ended", () => {
+        if (currentResumeKey) {
+            try {
+                localStorage.removeItem(currentResumeKey);
+            } catch (error) {
+                // Babu abin yi.
+            }
+        }
+        showStatus("Bidiyon ya ƙare.");
+    });
+    video.addEventListener("error", () => {
+        showStatus("An samu matsala wajen buɗe bidiyon. Ka sake zaɓar fayil ɗin ko gwada wani format.");
+    });
+    fullscreenButton.addEventListener("click", async () => {
+        try {
+            if (typeof video.requestFullscreen === "function") {
+                await video.requestFullscreen();
+            } else if (typeof video.webkitEnterFullscreen === "function") {
+                video.webkitEnterFullscreen();
+            } else {
+                showStatus("Wannan na'urar ba ta goyon bayan fullscreen a wannan browser.");
+            }
+        } catch (error) {
+            showStatus("Ba a iya buɗe fullscreen ba. Ka gwada sake dannawa.");
+        }
+    });
+    window.addEventListener("pagehide", () => {
+        savePosition(true);
+    });
 })();
