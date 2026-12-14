@@ -481,28 +481,46 @@ main > section:nth-child(3) { animation-delay: .04s; }
 .chat-call-actions { display: flex; gap: .35rem; }
 .chat-call-actions button, .chat-call-history-button { min-height: 44px; border: 1px solid rgba(225, 188, 91, .42); border-radius: 11px; padding: .45rem .7rem; background: linear-gradient(135deg, #33205d, #191c3d); color: #fff; cursor: pointer; }
 .chat-call-history-button { color: #e8cb7a; }
-.cineora-call-layer { position: fixed; z-index: 10000; inset: 0; display: grid; place-items: center; overflow: auto; padding: max(1rem, env(safe-area-inset-top)) max(1rem, env(safe-area-inset-right)) max(1rem, env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left)); background: rgba(5, 6, 18, .88); backdrop-filter: blur(14px); }
+.cineora-call-layer { position: fixed; z-index: 10000; inset: 0; display: grid; place-items: center; overflow: auto; padding: max(1rem, env(safe-area-inset-top)) max(1rem, env(safe-area-inset-right)) max(1rem, env(safe-area-inset-bottom)) max(1rem, env(safe-area-inset-left)); background: radial-gradient(ellipse at 50% 15%, #183b43 0, #07131d 42%, #050711 100%); }
 .cineora-call-layer[hidden] { display: none; }
-.cineora-call-card { position: relative; display: flex; width: min(100%, 560px); max-height: 90dvh; flex-direction: column; align-items: center; gap: .85rem; overflow: auto; padding: clamp(1rem, 4vw, 1.6rem); border: 1px solid rgba(222, 191, 113, .3); border-radius: 24px; background: radial-gradient(ellipse at top, #292044, #111426 70%); color: #fff; box-shadow: 0 24px 90px rgba(0, 0, 0, .5); }
-.cineora-call-card h2 { max-width: 100%; margin: .35rem 0 0; overflow-wrap: anywhere; color: #f4e5b6; text-align: center; }
-.cineora-call-status { margin: 0; color: #ccc9dc; text-align: center; }
-.cineora-call-avatar { display: grid; width: clamp(112px, 28vw, 176px); aspect-ratio: 1; place-items: center; border: 1px solid rgba(226, 193, 113, .38); border-radius: 50%; background: radial-gradient(circle at 30% 25%, #574078, #181933 72%); color: #f4e5b6; font-size: clamp(2.5rem, 13vw, 5rem); box-shadow: 0 12px 42px rgba(6, 6, 20, .45); }
-.cineora-call-remote { width: 100%; max-height: min(54vh, 440px); border-radius: 17px; background: #080a12; object-fit: contain; }
-.cineora-call-local { position: absolute; right: 1.4rem; top: 5rem; width: min(28%, 130px); aspect-ratio: 3/4; border: 1px solid rgba(230, 200, 125, .5); border-radius: 13px; background: #080a12; object-fit: cover; }
-.cineora-call-controls { display: flex; flex-wrap: wrap; justify-content: center; gap: .55rem; }
-.cineora-call-controls button, .cineora-call-close { min-width: 46px; min-height: 46px; border: 1px solid rgba(226, 193, 113, .4); border-radius: 999px; padding: .55rem .9rem; background: #292044; color: #fff; cursor: pointer; }
-.cineora-call-controls button:last-child { background: #8c2444; }
-.cineora-call-history { align-items: stretch; }
+.cineora-call-card { position: relative; display: flex; width: min(100%, 500px); height: min(790px, 92dvh); min-height: min(570px, 92dvh); flex-direction: column; align-items: center; gap: .8rem; overflow: hidden; padding: max(1.15rem, env(safe-area-inset-top)) 1.25rem max(1.25rem, env(safe-area-inset-bottom)); border: 1px solid rgba(222, 191, 113, .24); border-radius: 30px; background: radial-gradient(ellipse at 50% 22%, #22203b 0, #121526 52%, #0a101b 100%); color: #fff; box-shadow: 0 24px 90px rgba(0, 0, 0, .5); }
+.cineora-call-header { display: flex; width: 100%; align-items: center; justify-content: space-between; }
+.cineora-call-brand, .cineora-call-type { color: #b8bdca; font-size: .7rem; font-weight: 750; letter-spacing: .12em; }
+.cineora-call-brand { color: #e9cf83; }
+.cineora-call-card h2 { max-width: 100%; margin: .7rem 0 0; overflow-wrap: anywhere; color: #f5e9c3; font-size: clamp(1.45rem, 5vw, 2rem); text-align: center; }
+.cineora-call-status { margin: 0; color: #c5c8d4; text-align: center; }
+.cineora-call-stage { position: relative; display: grid; width: 100%; min-height: 230px; flex: 1 1 auto; place-items: center; overflow: hidden; border: 1px solid rgba(255,255,255,.07); border-radius: 24px; background: radial-gradient(ellipse at center, #182633, #080d16 75%); }
+.cineora-call-avatar { z-index: 1; display: grid; width: clamp(112px, 28vw, 176px); aspect-ratio: 1; place-items: center; border: 1px solid rgba(226, 193, 113, .38); border-radius: 50%; background: radial-gradient(circle at 30% 25%, #574078, #181933 72%); color: #f4e5b6; font-size: clamp(2.5rem, 13vw, 5rem); box-shadow: 0 12px 42px rgba(6, 6, 20, .45); }
+.cineora-call-card[data-media-type="video"].has-remote-video .cineora-call-avatar { opacity: 0; }
+.cineora-call-remote { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: inherit; background: #080a12; object-fit: cover; }
+.cineora-call-local { position: absolute; z-index: 2; right: 1.4rem; top: 5.4rem; width: min(27%, 118px); aspect-ratio: 3/4; border: 1px solid rgba(230, 200, 125, .5); border-radius: 16px; background: #080a12; object-fit: cover; box-shadow: 0 8px 26px #0008; }
+.cineora-call-duration { color: #aeb4c5; font-variant-numeric: tabular-nums; font-size: .86rem; letter-spacing: .08em; }
+.cineora-call-controls { display: flex; width: 100%; flex-wrap: wrap; justify-content: center; align-items: flex-start; gap: clamp(.35rem, 2vw, .8rem); padding-top: .55rem; }
+.cineora-call-control { display: flex; min-width: 62px; flex: 1 1 62px; max-width: 88px; flex-direction: column; align-items: center; gap: .42rem; border: 0; padding: 0 .1rem; background: transparent; color: #f4f4f8; cursor: pointer; }
+.cineora-call-control-icon { display: grid; width: 54px; height: 54px; place-items: center; border: 1px solid rgba(255,255,255,.14); border-radius: 50%; background: #303342; color: #fff; font-size: 1.5rem; transition: transform .16s ease, filter .16s ease; }
+.cineora-call-control:hover .cineora-call-control-icon { filter: brightness(1.18); transform: translateY(-2px); }
+.cineora-call-control:focus-visible { outline: 2px solid #e9cf83; outline-offset: 3px; border-radius: 14px; }
+.cineora-call-control-label { max-width: 100%; color: #d5d7df; font-size: .68rem; line-height: 1.2; text-align: center; }
+.cineora-call-control--accept .cineora-call-control-icon { background: #18a957; }
+.cineora-call-control--decline .cineora-call-control-icon, .cineora-call-control--cancel .cineora-call-control-icon, .cineora-call-control--end .cineora-call-control-icon { background: #e3264d; font-size: 1.75rem; }
+.cineora-call-control--end .cineora-call-control-icon { transform: rotate(135deg); }
+.cineora-call-control[aria-pressed="true"] .cineora-call-control-icon { background: #76502f; }
 .cineora-call-close { align-self: flex-end; }
+.cineora-call-history { align-items: stretch; }
 .cineora-call-history-list { display: grid; gap: .55rem; overflow-y: auto; }
 .cineora-call-history-row { padding: .8rem; border: 1px solid rgba(174, 160, 216, .17); border-radius: 13px; background: rgba(8, 10, 26, .62); }
 .cineora-call-history-row p { margin: .3rem 0 0; color: #bcb9cc; font-size: .83rem; }
 @media (max-width: 560px) {
     .chat-call-history-button { width: 100%; min-height: 44px; }
     #chat .chat-app-header { flex-wrap: wrap; }
-    .cineora-call-layer { align-items: end; padding: 0 max(.55rem, env(safe-area-inset-right)) max(.55rem, env(safe-area-inset-bottom)) max(.55rem, env(safe-area-inset-left)); }
-    .cineora-call-card { width: 100%; max-height: calc(100dvh - env(safe-area-inset-top) - .55rem); border-radius: 22px 22px 16px 16px; }
-    .cineora-call-controls button { min-height: 48px; }
+    .cineora-call-layer { align-items: stretch; padding: 0; }
+    .cineora-call-card { width: 100%; height: 100dvh; min-height: 100dvh; max-height: 100dvh; gap: .65rem; border: 0; border-radius: 0; padding: max(1rem, env(safe-area-inset-top)) max(.9rem, env(safe-area-inset-right)) max(1rem, env(safe-area-inset-bottom)) max(.9rem, env(safe-area-inset-left)); }
+    .cineora-call-stage { min-height: 0; border-radius: 26px; }
+    .cineora-call-local { top: 4.8rem; right: 1rem; }
+    .cineora-call-controls { flex-wrap: nowrap; gap: .18rem; padding-top: .35rem; }
+    .cineora-call-control { min-width: 0; flex: 1 1 0; gap: .36rem; }
+    .cineora-call-control-icon { width: clamp(46px, 14vw, 56px); height: clamp(46px, 14vw, 56px); }
+    .cineora-call-control-label { font-size: clamp(.58rem, 2.5vw, .7rem); }
 }
 
 /* Landscape safety - force portrait feel */

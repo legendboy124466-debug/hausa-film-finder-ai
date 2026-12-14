@@ -1,5 +1,5 @@
 (() => {
-    const state = { socket: null, connecting: null, call: null, pc: null, local: null, remote: null, timers: [], pendingIce: [], reconnectAttempts: 0, reconnectTimer: null, authenticated: false };
+    const state = { socket: null, connecting: null, call: null, pc: null, local: null, remote: null, timers: [], pendingIce: [], reconnectAttempts: 0, reconnectTimer: null, durationTimer: null, authenticated: false };
     let layer;
 
     function api(path) { return window.hfApiUrl(path); }
@@ -8,7 +8,12 @@
     }
     function button(label, action, parent) {
         const element = document.createElement("button");
-        element.type = "button"; element.textContent = label; element.dataset.callAction = action;
+        const icons = { accept: "✓", decline: "×", cancel: "×", end: "☎", mute: "♩", camera: "▣", "switch-camera": "⟳", speaker: "◖", "close-history": "×" };
+        element.type = "button"; element.className = `cineora-call-control cineora-call-control--${action}`; element.dataset.callAction = action;
+        element.setAttribute("aria-label", label); element.title = label;
+        const icon = document.createElement("span"); icon.className = "cineora-call-control-icon"; icon.setAttribute("aria-hidden", "true"); icon.textContent = icons[action] || "•";
+        const caption = document.createElement("span"); caption.className = "cineora-call-control-label"; caption.textContent = label;
+        element.append(icon, caption);
         parent.appendChild(element); return element;
     }
     function ensureLayer() {
@@ -27,32 +32,48 @@
     function render(status, incoming = false) {
         const root = ensureLayer(); root.hidden = false; root.replaceChildren();
         const card = document.createElement("div"); card.className = "cineora-call-card";
+        card.dataset.mediaType = state.call?.mediaType || "audio";
+        card.classList.toggle("has-remote-video", Boolean(state.remote?.getVideoTracks().some((track) => track.readyState === "live" && track.enabled)));
+        const header = document.createElement("div"); header.className = "cineora-call-header";
+        const brand = document.createElement("span"); brand.className = "cineora-call-brand"; brand.textContent = "CINEORA CALL";
+        const callType = document.createElement("span"); callType.className = "cineora-call-type"; callType.textContent = state.call?.mediaType === "video" ? "Video call" : "Voice call";
+        header.append(brand, callType);
         const title = document.createElement("h2"); title.textContent = state.call?.peerName || "CINEORA call";
         const detail = document.createElement("p"); detail.className = "cineora-call-status"; detail.textContent = status;
-        card.append(title, detail);
+        const stage = document.createElement("div"); stage.className = "cineora-call-stage";
+        const avatar = document.createElement("span"); avatar.className = "cineora-call-avatar";
+        avatar.textContent = (state.call?.peerName || "C").trim().split(/\s+/).slice(0, 2).map((name) => name[0]).join("").toUpperCase();
+        avatar.setAttribute("aria-hidden", "true");
         const remoteVideo = document.createElement("video"); remoteVideo.autoplay = true; remoteVideo.playsInline = true; remoteVideo.className = "cineora-call-remote"; remoteVideo.setAttribute("aria-label", "Remote video");
         const localVideo = document.createElement("video"); localVideo.autoplay = true; localVideo.muted = true; localVideo.playsInline = true; localVideo.className = "cineora-call-local"; localVideo.setAttribute("aria-label", "Your camera preview");
         remoteVideo.hidden = state.call?.mediaType !== "video";
         localVideo.hidden = state.call?.mediaType !== "video";
-        if (state.call?.mediaType === "audio") {
-            const avatar = document.createElement("span"); avatar.className = "cineora-call-avatar";
-            avatar.textContent = (state.call.peerName || "C").trim().slice(0, 1).toUpperCase();
-            avatar.setAttribute("aria-hidden", "true"); card.appendChild(avatar);
-        }
-        card.append(remoteVideo, localVideo);
+        remoteVideo.muted = Boolean(state.call?.speakerOff);
+        stage.append(remoteVideo, avatar);
+        card.append(header, title, stage, detail, localVideo);
         if (state.remote) remoteVideo.srcObject = state.remote;
         if (state.local && state.call?.mediaType === "video") localVideo.srcObject = state.local;
+        if (state.call?.connectedAt) {
+            const duration = document.createElement("span"); duration.className = "cineora-call-duration"; duration.dataset.callDuration = "";
+            const updateDuration = () => {
+                const seconds = Math.max(0, Math.floor((Date.now() - state.call.connectedAt) / 1000));
+                duration.textContent = `${String(Math.floor(seconds / 60)).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
+            };
+            updateDuration(); clearInterval(state.durationTimer); state.durationTimer = setInterval(updateDuration, 1000); card.appendChild(duration);
+        } else { clearInterval(state.durationTimer); state.durationTimer = null; }
         const controls = document.createElement("div"); controls.className = "cineora-call-controls";
         if (incoming) { button("Accept", "accept", controls); button("Decline", "decline", controls); }
-        else if (state.call?.status === "ringing") button("Cancel", "cancel", controls);
+        else if (state.call?.status === "ringing") button("Cancel call", "cancel", controls);
         else if (state.call) {
-            button(state.call.muted ? "Unmute microphone" : "Mute microphone", "mute", controls);
-            if (state.call.mediaType === "video") { button(state.call.cameraOff ? "Enable camera" : "Disable camera", "camera", controls); button("Switch camera", "switch-camera", controls); }
+            const speaker = button(state.call.speakerOff ? "Turn sound on" : "Turn sound off", "speaker", controls); speaker.setAttribute("aria-pressed", String(Boolean(state.call.speakerOff)));
+            const mute = button(state.call.muted ? "Unmute microphone" : "Mute microphone", "mute", controls); mute.setAttribute("aria-pressed", String(Boolean(state.call.muted)));
+            if (state.call.muted) mute.querySelector(".cineora-call-control-icon").textContent = "×";
+            if (state.call.mediaType === "video") { const camera = button(state.call.cameraOff ? "Turn camera on" : "Turn camera off", "camera", controls); camera.setAttribute("aria-pressed", String(Boolean(state.call.cameraOff))); if (state.call.cameraOff) camera.querySelector(".cineora-call-control-icon").textContent = "×"; button("Switch camera", "switch-camera", controls); }
             button("End call", "end", controls);
         }
-        card.append(detail, controls);
+        card.appendChild(controls);
         if (state.call?.mediaType === "audio") {
-            const audio = document.createElement("audio"); audio.autoplay = true; audio.playsInline = true;
+            const audio = document.createElement("audio"); audio.autoplay = true; audio.playsInline = true; audio.muted = Boolean(state.call.speakerOff);
             if (state.remote) audio.srcObject = state.remote;
             card.appendChild(audio);
         }
@@ -77,6 +98,7 @@
     function cleanup() {
         for (const timer of state.timers) clearTimeout(timer);
         state.timers = [];
+        clearInterval(state.durationTimer); state.durationTimer = null;
         state.local?.getTracks().forEach((track) => track.stop());
         state.remote?.getTracks().forEach((track) => track.stop());
         state.pc?.getSenders().forEach((sender) => sender.track?.stop());
@@ -147,7 +169,7 @@
         state.pc.onicecandidate = (event) => send("call:ice", { callId: state.call?.id, candidate: event.candidate?.toJSON() || null });
         state.pc.onconnectionstatechange = () => {
             if (!state.pc) return;
-            if (state.pc.connectionState === "connected") { state.call.status = "active"; send("call:connected", { callId: state.call.id }); render("Connected"); }
+            if (state.pc.connectionState === "connected") { state.call.status = "active"; state.call.connectedAt ||= Date.now(); send("call:connected", { callId: state.call.id }); render("Connected"); }
             if (state.pc.connectionState === "failed" && !state.call.restarted) {
                 state.call.restarted = true;
                 state.pc.createOffer({ iceRestart: true }).then(async (offer) => {
@@ -209,7 +231,7 @@
         } else if (packet.type === "call:ice" && packet.candidate) {
             if (!state.pc?.remoteDescription) state.pendingIce.push(packet.candidate);
             else { try { await state.pc.addIceCandidate(packet.candidate); } catch { /* Ignore stale ICE after an ICE restart. */ } }
-        } else if (packet.type === "call:connected") { state.call.status = "active"; render("Connected"); }
+        } else if (packet.type === "call:connected") { state.call.status = "active"; state.call.connectedAt ||= Date.now(); render("Connected"); }
     }
     async function act(action) {
         try {
@@ -221,6 +243,8 @@
                 cleanup();
             } else if (action === "mute") {
                 state.call.muted = !state.call.muted; state.local?.getAudioTracks().forEach((track) => { track.enabled = !state.call.muted; }); render(state.call.muted ? "Microphone muted" : "Connected");
+            } else if (action === "speaker") {
+                state.call.speakerOff = !state.call.speakerOff; render(state.call.speakerOff ? "Call sound off" : "Connected");
             } else if (action === "camera") {
                 state.call.cameraOff = !state.call.cameraOff; state.local?.getVideoTracks().forEach((track) => { track.enabled = !state.call.cameraOff; }); render("Connected");
             } else if (action === "switch-camera") {
